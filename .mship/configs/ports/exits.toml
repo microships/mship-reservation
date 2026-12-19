@@ -1,0 +1,39 @@
+[commandReader]
+contract = "CommandReader"
+operations = ["timeline", "reservation", "candidates", "snapshot"]
+description = "Authoritative reads for command planning and reconciliation."
+
+[writer]
+contract = "Writer"
+operations = ["transact"]
+description = "Primary transaction with authoritative reads, availability checks, writes and atomic events."
+
+[availabilityReader]
+contract = "Reader"
+operations = ["snapshot"]
+description = "Calendar display only. A stale committed snapshot is acceptable."
+
+[reservationsReader]
+contract = "Reader"
+operations = ["snapshot"]
+description = "Reservations and history. A stale committed snapshot is acceptable."
+
+[serviceCatalog]
+contract = "ServiceCatalog"
+operations = ["lookup"]
+description = "Look up the selected service for an offerer."
+
+[coordinator]
+contract = "Coordinator"
+operations = ["acquireReservation", "acquireInterval"]
+description = "Coordinate conflicting commands across participating writers."
+
+[outbox]
+contract = "Outbox"
+operations = ["next", "ack"]
+description = "Deliver events from the same store as the writer."
+
+[notifier]
+contract = "Notifier"
+operations = ["notify"]
+description = "Optional notification delivery, deduplicated by event ID."

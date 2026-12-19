@@ -1,0 +1,879 @@
+msn "2.1.0"
+
+// mship-reservation  ·  M type  ·  MSP 0.1.2  ·  MSA 0.2.0
+// Local assembly. Public keys follow configs/ports. Bindings follow plugs/local.toml.
+// The five SQLite roles share data/reservation.db. The worker is a trusted caller.
+// One walk and one flow per entry. Calls return on their own trace.
+// Rates are illustrative unit demand, not observed processing limits.
+ship mshipReservation {
+  label: "mship-reservation  ·  M"
+  shape: [3, 1]
+  symbols: true
+
+  input propose { sub: "propose" }  // POST /v1/timelines/{timeline_id}/proposals
+  input confirm { sub: "confirm" }  // POST /v1/reservations/{reservation_id}/confirm
+  input reject { sub: "reject" }  // POST /v1/reservations/{reservation_id}/reject
+  input cancel { sub: "cancel" }  // POST /v1/reservations/{reservation_id}/cancel
+  input expire { sub: "expire" }  // internal · Expire
+  input finish { sub: "finish" }  // internal · Finish
+  input reconcile { sub: "reconcile" }  // internal · Reconcile
+  input availability { sub: "availability" }  // GET /v1/timelines/{timeline_id}/availability
+  input reservations { sub: "reservations" }  // GET /v1/timelines/{timeline_id}/reservations
+
+  output serviceCatalog { sub: "serviceCatalog" }  // ServiceCatalog · lookup
+  output coordinator { sub: "coordinator" }  // Coordinator · acquireReservation, acquireInterval
+  output commandReader { sub: "commandReader" }  // CommandReader · timeline, reservation, candidates, snapshot
+  output writer { sub: "writer" }  // Writer · transact
+  output outbox { sub: "outbox" }  // Outbox · next, ack
+  output notifier { sub: "notifier" }  // Notifier · notify
+  output availabilityReader { sub: "availabilityReader" }  // Reader · snapshot
+  output reservationsReader { sub: "reservationsReader" }  // Reader · snapshot
+
+  // 01  ENTRY   internal/entry/httpapi and internal/entry/maintenance.go
+  // Roles come from local fixture identities. Only six entries are HTTP routes.
+  area ENTRY {
+    space: local
+    label: "ENTRY  /  6 HTTP + 3 internal"
+    at: [0, 0] span: [1, 1]
+    shape: [2, 9] scale: expand
+    pin propose { side: east offset: 78 }
+    pin confirm { side: east offset: 184 }
+    pin reject { side: east offset: 291 }
+    pin cancel { side: east offset: 398 }
+    pin expire { side: east offset: 504 }
+    pin finish { side: east offset: 611 }
+    pin reconcile { side: east offset: 717 }
+    pin availability { side: east offset: 824 }
+    pin reservations { side: east offset: 930 }
+
+    i proposeIn { at: [0, 0] kind: command sub: "POST · proposal" port: in }
+    c proposeHandler { at: [1, 0] kind: handler sub: "New proposal" }
+    proposeIn -> proposeHandler -> propose
+
+    i confirmIn { at: [0, 1] kind: command sub: "POST · confirm" port: in }
+    c confirmHandler { at: [1, 1] kind: handler sub: "Confirm" }
+    confirmIn -> confirmHandler -> confirm
+
+    i rejectIn { at: [0, 2] kind: command sub: "POST · reject" port: in }
+    c rejectHandler { at: [1, 2] kind: handler sub: "Reject" }
+    rejectIn -> rejectHandler -> reject
+
+    i cancelIn { at: [0, 3] kind: command sub: "POST · cancel" port: in }
+    c cancelHandler { at: [1, 3] kind: handler sub: "Cancel" }
+    cancelIn -> cancelHandler -> cancel
+
+    i expireIn { at: [0, 4] kind: command sub: "Sweep · due" port: in }
+    c expireHandler { at: [1, 4] kind: worker sub: "Expire" }
+    expireIn -> expireHandler -> expire
+
+    i finishIn { at: [0, 5] kind: command sub: "Sweep · ended" port: in }
+    c finishHandler { at: [1, 5] kind: worker sub: "Finish" }
+    finishIn -> finishHandler -> finish
+
+    i reconcileIn { at: [0, 6] kind: event sub: "Outbox · poll" port: in }
+    c reconcileHandler { at: [1, 6] kind: worker sub: "Drain" }
+    reconcileIn -> reconcileHandler -> reconcile
+
+    i availabilityIn { at: [0, 7] kind: query sub: "GET · gaps" port: in }
+    c availabilityHandler { at: [1, 7] kind: handler sub: "Availability" }
+    availabilityIn -> availabilityHandler -> availability
+
+    i reservationsIn { at: [0, 8] kind: query sub: "GET · history" port: in }
+    c reservationsHandler { at: [1, 8] kind: handler sub: "Reservations" }
+    reservationsIn -> reservationsHandler -> reservations
+  }
+
+  propose -> ENTRY.proposeIn
+  confirm -> ENTRY.confirmIn
+  reject -> ENTRY.rejectIn
+  cancel -> ENTRY.cancelIn
+  expire -> ENTRY.expireIn
+  finish -> ENTRY.finishIn
+  reconcile -> ENTRY.reconcileIn
+  availability -> ENTRY.availabilityIn
+  reservations -> ENTRY.reservationsIn
+
+  // 02  CORE   internal/core and internal/core/app
+  area CORE {
+    space: local
+    label: "CORE  /  Reservation"
+    at: [1, 0] span: [1, 1]
+    shape: [1, 9] scale: expand
+    pin propose { side: west offset: 78 }
+    pin confirm { side: west offset: 184 }
+    pin reject { side: west offset: 291 }
+    pin cancel { side: west offset: 398 }
+    pin expire { side: west offset: 504 }
+    pin finish { side: west offset: 611 }
+    pin reconcile { side: west offset: 717 }
+    pin availability { side: west offset: 824 }
+    pin reservations { side: west offset: 930 }
+    pin serviceCatalog { side: east offset: 78 }
+    pin coordinator { side: east offset: 184 }
+    pin commandReader { side: east offset: 291 }
+    pin writer { side: east offset: 398 }
+    pin outbox { side: east offset: 611 }
+    pin notifier { side: east offset: 717 }
+    pin availabilityReader { side: east offset: 824 }
+    pin reservationsReader { side: east offset: 930 }
+
+    // New and existing reservations converge at the interval claim.
+    // The lock covers [start, end + separation). Release interval then ID.
+    // tx through commit models a single Writer.Transact callback. The writer
+    // exit groups the whole transaction. Only admit and approve consult
+    // Tx.Availability. Neither snapshot reader authorizes a transition.
+    // Worker-owned sweep selection, polling and ack are shown at the boundary
+    // of these use cases. One successful candidate represents each batch.
+    area lifecycle {
+      space: local
+      label: "01  /  Admission + state transitions"
+      at: [0, 0] span: [1, 7]
+      shape: [9, 7] scale: expand
+      pin propose { side: west offset: 71 }
+      pin confirm { side: west offset: 214 }
+      pin reject { side: west offset: 357 }
+      pin cancel { side: west offset: 500 }
+      pin expire { side: west offset: 643 }
+      pin finish { side: west offset: 786 }
+      pin reconcile { side: west offset: 929 }
+      pin serviceCatalog { side: east offset: 71 }
+      pin coordinator { side: east offset: 214 }
+      pin commandReader { side: east offset: 357 }
+      pin writer { side: east offset: 500 }
+      pin outbox { side: east offset: 786 }
+      pin notifier { side: east offset: 929 }
+
+      c lead { at: [0, 0] kind: validator sub: "STC · 24 + 24 h" }
+      c offer { at: [1, 0] kind: service sub: "Read offer" }
+      c service { at: [2, 0] kind: mapper sub: "Snapshot" }
+      c prepare { at: [3, 0] kind: builder sub: "Candidate" }
+      f newID { at: [4, 0] kind: lock sub: "New ID" }
+      c admit { at: [6, 0] kind: rule sub: "STC + free slot" }
+      c admitResult { at: [7, 0] kind: builder sub: "PROPOSED" }
+      c confirmAction { at: [0, 1] kind: flow sub: "Confirm" }
+      c approve { at: [6, 1] kind: rule sub: "Owner + slot" }
+      c approveResult { at: [7, 1] kind: builder sub: "CONFIRMED" }
+      c rejectAction { at: [0, 2] kind: flow sub: "Reject" }
+      c decline { at: [6, 2] kind: rule sub: "Owner + pending" }
+      c declineResult { at: [7, 2] kind: builder sub: "REJECTED" }
+      c cancelAction { at: [0, 3] kind: flow sub: "Cancel" }
+      f byID { at: [1, 3] kind: lock sub: "Record ID" }
+      c load { at: [2, 3] kind: service sub: "Read current" }
+      f rangeLock { at: [3, 3] kind: lock sub: "Interval + gap" }
+      f tx { at: [4, 3] kind: transaction sub: "Tx recheck" }
+      f choose { at: [5, 3] kind: router sub: "Transition" }
+      c withdraw { at: [6, 3] kind: rule sub: "Party + time" }
+      c withdrawResult { at: [7, 3] kind: builder sub: "CANCELED" }
+      c commit { at: [8, 3] kind: service sub: "Commit" }
+      c expireAction { at: [0, 4] kind: worker sub: "Sweep · Expire" }
+      c timeout { at: [6, 4] kind: rule sub: "At deadline" }
+      c timeoutResult { at: [7, 4] kind: builder sub: "EXPIRED" }
+      c finishAction { at: [0, 5] kind: worker sub: "Sweep · Finish" }
+      c complete { at: [6, 5] kind: rule sub: "At end" }
+      c completeResult { at: [7, 5] kind: builder sub: "COMPLETED" }
+      c repoll { at: [8, 5] kind: worker sub: "Ack + poll" }
+      c reconcileAction { at: [0, 6] kind: worker sub: "Read event" }
+      c candidates { at: [1, 6] kind: service sub: "Candidates" }
+      f invalidate { at: [6, 6] kind: idempotency sub: "Older conflict" }
+      c invalidateResult { at: [7, 6] kind: builder sub: "INVALIDATED" }
+      f notify { at: [8, 6] kind: dispatcher sub: "Deliver + ack" }
+
+      propose -> lead -> offer -> service -> prepare -> newID -> rangeLock geometry { from: east to: north }
+      confirm -> confirmAction -> byID geometry { from: east to: west }
+      reject -> rejectAction -> byID geometry { from: east to: west }
+      cancel -> cancelAction -> byID geometry { from: east to: west }
+      expire -> expireAction -> byID geometry { from: east to: west }
+      finish -> finishAction -> byID geometry { from: east to: west }
+      reconcile -> reconcileAction -> candidates -> byID geometry { from: east to: west }
+      byID -> load -> rangeLock -> tx -> choose
+      choose -> admit geometry { from: east to: west } -> admitResult -> commit geometry { from: east to: west }
+      choose -> approve geometry { from: east to: west } -> approveResult -> commit geometry { from: east to: west }
+      choose -> decline geometry { from: east to: west } -> declineResult -> commit geometry { from: east to: west }
+      choose -> withdraw geometry { from: east to: west } -> withdrawResult -> commit geometry { from: east to: west }
+      choose -> timeout geometry { from: east to: west } -> timeoutResult -> commit geometry { from: east to: west }
+      choose -> complete geometry { from: east to: west } -> completeResult -> commit geometry { from: east to: west }
+      choose -> invalidate geometry { from: east to: west } -> invalidateResult -> commit geometry { from: east to: west }
+
+      // Both event-producing transitions append to the outbox in SaveChange.
+      // The asynchronous trace denotes later consumption, never a synchronous send.
+      commit -> repoll geometry { from: east to: east }
+      repoll ..> notify { tau: de(Invalidated) } geometry { from: east to: east }
+      offer -> commandReader { fwd { tau: qry(Current) } rev { tau: res(Records) } } geometry { from: east to: west }
+      service -> serviceCatalog { fwd { tau: qry(Service) } rev { tau: res(Service) } } geometry { from: east to: west }
+      newID -> coordinator { fwd { tau: cmd(Claim) } rev { tau: res(Handle) } } geometry { from: east to: west }
+      byID -> coordinator { fwd { tau: cmd(Claim) } rev { tau: res(Handle) } } geometry { from: east to: west }
+      load -> commandReader { fwd { tau: qry(Current) } rev { tau: res(Records) } } geometry { from: east to: west }
+      rangeLock -> coordinator { fwd { tau: cmd(Claim) } rev { tau: res(Handle) } } geometry { from: east to: west }
+      commit -> writer { fwd { tau: cmd(Transact) } rev { tau: res(Commit) } } geometry { from: east to: west }
+      expireAction -> commandReader { fwd { tau: qry(Current) } rev { tau: res(Records) } } geometry { from: east to: west }
+      finishAction -> commandReader { fwd { tau: qry(Current) } rev { tau: res(Records) } } geometry { from: east to: west }
+      reconcileAction -> outbox { fwd { tau: cmd(Delivery) } rev { tau: res(Event) } } geometry { from: east to: west }
+      candidates -> commandReader { fwd { tau: qry(Current) } rev { tau: res(Records) } } geometry { from: east to: west }
+      repoll -> outbox { fwd { tau: cmd(Delivery) } rev { tau: res(Event) } } geometry { from: east to: west }
+      notify -> notifier { fwd { tau: cmd(Notify) } rev { tau: res(Ack) } } geometry { from: east to: west }
+      notify -> outbox { fwd { tau: cmd(Delivery) } rev { tau: res(Event) } } geometry { from: east to: west }
+    }
+
+    // A displayed gap does not grant admission. Queries take one snapshot.
+    area views {
+      space: local
+      label: "02  /  Snapshot queries"
+      at: [0, 7] span: [1, 2]
+      shape: [5, 2] scale: expand
+      pin availability { side: west offset: 250 }
+      pin reservations { side: west offset: 750 }
+      pin availabilityReader { side: east offset: 250 }
+      pin reservationsReader { side: east offset: 750 }
+      c calendar { at: [0, 0] kind: service sub: "Calendar" }
+      c occupied { at: [1, 0] kind: mapper sub: "Occupancy" }
+      c spacing { at: [2, 0] kind: rule sub: "Separation" }
+      c gaps { at: [3, 0] kind: service sub: "Free windows" }
+      c windows { at: [4, 0] kind: builder sub: "Intervals" }
+      c history { at: [0, 1] kind: service sub: "History" }
+      c timeline { at: [1, 1] kind: mapper sub: "Timeline" }
+      c records { at: [2, 1] kind: mapper sub: "Reservations" }
+      c revisions { at: [3, 1] kind: service sub: "Creation order" }
+      c list { at: [4, 1] kind: builder sub: "List" }
+      availability -> calendar -> occupied -> spacing -> gaps -> windows
+      calendar -> availabilityReader { fwd { tau: qry(Calendar) } rev { tau: res(Snapshot) } } geometry { from: east to: west }
+      reservations -> history -> timeline -> records -> revisions -> list
+      history -> reservationsReader { fwd { tau: qry(History) } rev { tau: res(Snapshot) } } geometry { from: east to: west }
+    }
+
+    propose -> lifecycle.propose
+    confirm -> lifecycle.confirm
+    reject -> lifecycle.reject
+    cancel -> lifecycle.cancel
+    expire -> lifecycle.expire
+    finish -> lifecycle.finish
+    reconcile -> lifecycle.reconcile
+    availability -> views.availability
+    reservations -> views.reservations
+    lifecycle.serviceCatalog -> serviceCatalog { fwd { tau: qry(Service) } rev { tau: res(Service) } }
+    lifecycle.coordinator -> coordinator { fwd { tau: cmd(Claim) } rev { tau: res(Handle) } }
+    lifecycle.commandReader -> commandReader { fwd { tau: qry(Current) } rev { tau: res(Records) } }
+    lifecycle.writer -> writer { fwd { tau: cmd(Transact) } rev { tau: res(Commit) } }
+    lifecycle.outbox -> outbox { fwd { tau: cmd(Delivery) } rev { tau: res(Event) } }
+    lifecycle.notifier -> notifier { fwd { tau: cmd(Notify) } rev { tau: res(Ack) } }
+    views.availabilityReader -> availabilityReader { fwd { tau: qry(Calendar) } rev { tau: res(Snapshot) } }
+    views.reservationsReader -> reservationsReader { fwd { tau: qry(History) } rev { tau: res(Snapshot) } }
+  }
+
+  ENTRY.propose -> CORE.propose
+  ENTRY.confirm -> CORE.confirm
+  ENTRY.reject -> CORE.reject
+  ENTRY.cancel -> CORE.cancel
+  ENTRY.expire -> CORE.expire
+  ENTRY.finish -> CORE.finish
+  ENTRY.reconcile -> CORE.reconcile
+  ENTRY.availability -> CORE.availability
+  ENTRY.reservations -> CORE.reservations
+
+  // 03  EXIT   internal/exit/local and internal/exit/sqlite
+  area EXIT {
+    space: local
+    label: "EXIT  /  Local adapters"
+    at: [2, 0] span: [1, 1]
+    shape: [2, 9] scale: expand
+    pin serviceCatalog { side: west offset: 78 }
+    pin coordinator { side: west offset: 184 }
+    pin commandReader { side: west offset: 291 }
+    pin writer { side: west offset: 398 }
+    pin outbox { side: west offset: 611 }
+    pin notifier { side: west offset: 717 }
+    pin availabilityReader { side: west offset: 824 }
+    pin reservationsReader { side: west offset: 930 }
+
+    // exit.serviceCatalog  ·  mockCatalog
+    i serviceCatalogPort { at: [0, 0] kind: client sub: "Lookup service" port: out }
+    c serviceCatalogAdapter { at: [1, 0] kind: adapter sub: "Mock · 1 h" }
+    serviceCatalog -> serviceCatalogPort { fwd { tau: qry(Service) } rev { tau: res(Service) } }
+    serviceCatalogPort -> serviceCatalogAdapter { fwd { tau: qry(Service) } rev { tau: res(Service) } }
+
+    // exit.coordinator  ·  localCoordinator
+    i coordinatorPort { at: [0, 1] kind: command sub: "ID + interval" port: out }
+    c coordinatorAdapter { at: [1, 1] kind: adapter sub: "Local locks" }
+    coordinator -> coordinatorPort { fwd { tau: cmd(Claim) } rev { tau: res(Handle) } }
+    coordinatorPort -> coordinatorAdapter { fwd { tau: cmd(Claim) } rev { tau: res(Handle) } }
+
+    // exit.commandReader  ·  sqliteMain
+    i commandReaderPort { at: [0, 2] kind: repository sub: "Primary read" port: out }
+    c commandReaderAdapter { at: [1, 2] kind: database sub: "SQLite · main" }
+    commandReader -> commandReaderPort { fwd { tau: qry(Current) } rev { tau: res(Records) } }
+    commandReaderPort -> commandReaderAdapter { fwd { tau: qry(Current) } rev { tau: res(Records) } }
+
+    // exit.writer  ·  sqliteMain
+    i writerPort { at: [0, 3] kind: repository sub: "Atomic write" port: out }
+    c writerAdapter { at: [1, 3] kind: database sub: "SQLite · tx" }
+    writer -> writerPort { fwd { tau: cmd(Transact) } rev { tau: res(Commit) } }
+    writerPort -> writerAdapter { fwd { tau: cmd(Transact) } rev { tau: res(Commit) } }
+
+    // exit.outbox  ·  sqliteMain
+    i outboxPort { at: [0, 5] kind: repository sub: "Next / Ack" port: out }
+    c outboxAdapter { at: [1, 5] kind: database sub: "SQLite · log" }
+    outbox -> outboxPort { fwd { tau: cmd(Delivery) } rev { tau: res(Event) } }
+    outboxPort -> outboxAdapter { fwd { tau: cmd(Delivery) } rev { tau: res(Event) } }
+
+    // exit.notifier  ·  discard
+    i notifierPort { at: [0, 6] kind: client sub: "Notify" port: out }
+    c notifierAdapter { at: [1, 6] kind: adapter sub: "Discard" }
+    notifier -> notifierPort { fwd { tau: cmd(Notify) } rev { tau: res(Ack) } }
+    notifierPort -> notifierAdapter { fwd { tau: cmd(Notify) } rev { tau: res(Ack) } }
+
+    // exit.availabilityReader  ·  sqliteMain
+    i availabilityReaderPort { at: [0, 7] kind: repository sub: "Gaps snapshot" port: out }
+    c availabilityReaderAdapter { at: [1, 7] kind: database sub: "SQLite · main" }
+    availabilityReader -> availabilityReaderPort { fwd { tau: qry(Calendar) } rev { tau: res(Snapshot) } }
+    availabilityReaderPort -> availabilityReaderAdapter { fwd { tau: qry(Calendar) } rev { tau: res(Snapshot) } }
+
+    // exit.reservationsReader  ·  sqliteMain
+    i reservationsReaderPort { at: [0, 8] kind: repository sub: "List snapshot" port: out }
+    c reservationsReaderAdapter { at: [1, 8] kind: database sub: "SQLite · main" }
+    reservationsReader -> reservationsReaderPort { fwd { tau: qry(History) } rev { tau: res(Snapshot) } }
+    reservationsReaderPort -> reservationsReaderAdapter { fwd { tau: qry(History) } rev { tau: res(Snapshot) } }
+
+    // SaveChange persists both records atomically. Only committed events
+    // become visible to Next, including when the process restarts.
+    c journal { at: [1, 4] kind: database sub: "Event log" }
+    writerAdapter -> journal { tau: cmd(Append) } geometry { from: east to: east }
+    journal ..> outboxAdapter { tau: de(Committed) } geometry { from: west to: west }
+  }
+
+  CORE.serviceCatalog -> EXIT.serviceCatalog { fwd { tau: qry(Service) } rev { tau: res(Service) } }
+  CORE.coordinator -> EXIT.coordinator { fwd { tau: cmd(Claim) } rev { tau: res(Handle) } }
+  CORE.commandReader -> EXIT.commandReader { fwd { tau: qry(Current) } rev { tau: res(Records) } }
+  CORE.writer -> EXIT.writer { fwd { tau: cmd(Transact) } rev { tau: res(Commit) } }
+  CORE.outbox -> EXIT.outbox { fwd { tau: cmd(Delivery) } rev { tau: res(Event) } }
+  CORE.notifier -> EXIT.notifier { fwd { tau: cmd(Notify) } rev { tau: res(Ack) } }
+  CORE.availabilityReader -> EXIT.availabilityReader { fwd { tau: qry(Calendar) } rev { tau: res(Snapshot) } }
+  CORE.reservationsReader -> EXIT.reservationsReader { fwd { tau: qry(History) } rev { tau: res(Snapshot) } }
+
+  EXIT.serviceCatalogAdapter -> serviceCatalog { fwd { tau: qry(Service) } rev { tau: res(Service) } }
+  EXIT.coordinatorAdapter -> coordinator { fwd { tau: cmd(Claim) } rev { tau: res(Handle) } }
+  EXIT.commandReaderAdapter -> commandReader { fwd { tau: qry(Current) } rev { tau: res(Records) } }
+  EXIT.writerAdapter -> writer { fwd { tau: cmd(Transact) } rev { tau: res(Commit) } }
+  EXIT.outboxAdapter -> outbox { fwd { tau: cmd(Delivery) } rev { tau: res(Event) } }
+  EXIT.notifierAdapter -> notifier { fwd { tau: cmd(Notify) } rev { tau: res(Ack) } }
+  EXIT.availabilityReaderAdapter -> availabilityReader { fwd { tau: qry(Calendar) } rev { tau: res(Snapshot) } }
+  EXIT.reservationsReaderAdapter -> reservationsReader { fwd { tau: qry(History) } rev { tau: res(Snapshot) } }
+
+  // 04  TRAFFIC
+  // Each walk follows one successful example, including the adapter replies.
+  // Each flow separates the forward route from the demand on each dependency.
+  // One unit represents one logical operation. Local SQL calls are grouped.
+
+  // 01  Create a proposal without occupying time.
+  walk propose {
+    label: "Propose one slot"
+    path request {
+      waypoints: [propose, ENTRY.proposeIn, ENTRY.proposeHandler, ENTRY.propose, CORE.propose,
+        CORE.lifecycle.propose, CORE.lifecycle.lead, CORE.lifecycle.offer,
+        CORE.lifecycle.commandReader, CORE.commandReader, EXIT.commandReader, EXIT.commandReaderPort,
+        EXIT.commandReaderAdapter, commandReader, EXIT.commandReaderAdapter, EXIT.commandReaderPort,
+        EXIT.commandReader, CORE.commandReader, CORE.lifecycle.commandReader, CORE.lifecycle.offer,
+        CORE.lifecycle.service, CORE.lifecycle.serviceCatalog, CORE.serviceCatalog,
+        EXIT.serviceCatalog, EXIT.serviceCatalogPort, EXIT.serviceCatalogAdapter, serviceCatalog,
+        EXIT.serviceCatalogAdapter, EXIT.serviceCatalogPort, EXIT.serviceCatalog, CORE.serviceCatalog,
+        CORE.lifecycle.serviceCatalog, CORE.lifecycle.service, CORE.lifecycle.prepare,
+        CORE.lifecycle.newID, CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator,
+        EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator, EXIT.coordinatorAdapter,
+        EXIT.coordinatorPort, EXIT.coordinator, CORE.coordinator, CORE.lifecycle.coordinator,
+        CORE.lifecycle.newID, CORE.lifecycle.rangeLock, CORE.lifecycle.coordinator, CORE.coordinator,
+        EXIT.coordinator, EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator,
+        EXIT.coordinatorAdapter, EXIT.coordinatorPort, EXIT.coordinator, CORE.coordinator,
+        CORE.lifecycle.coordinator, CORE.lifecycle.rangeLock, CORE.lifecycle.tx,
+        CORE.lifecycle.choose, CORE.lifecycle.admit, CORE.lifecycle.admitResult,
+        CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer, EXIT.writer, EXIT.writerPort,
+        EXIT.writerAdapter, writer, EXIT.writerAdapter, EXIT.writerPort, EXIT.writer, CORE.writer,
+        CORE.lifecycle.writer, CORE.lifecycle.commit]
+      packet one { quantity: 1 at: 0 tau: req(Propose) }
+    }
+  }
+  flow propose {
+    label: "Propose one slot"
+    path request {
+      waypoints: [propose, ENTRY.proposeIn, ENTRY.proposeHandler, ENTRY.propose, CORE.propose,
+        CORE.lifecycle.propose, CORE.lifecycle.lead, CORE.lifecycle.offer, CORE.lifecycle.service,
+        CORE.lifecycle.prepare, CORE.lifecycle.newID, CORE.lifecycle.rangeLock, CORE.lifecycle.tx,
+        CORE.lifecycle.choose, CORE.lifecycle.admit, CORE.lifecycle.admitResult,
+        CORE.lifecycle.commit]
+      current: 1
+    }
+    path readOffer {
+      waypoints: [CORE.lifecycle.offer, CORE.lifecycle.commandReader, CORE.commandReader,
+        EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader]
+      current: 1
+    }
+    path lookupService {
+      waypoints: [CORE.lifecycle.service, CORE.lifecycle.serviceCatalog, CORE.serviceCatalog,
+        EXIT.serviceCatalog, EXIT.serviceCatalogPort, EXIT.serviceCatalogAdapter, serviceCatalog]
+      current: 1
+    }
+    path claimNewID {
+      waypoints: [CORE.lifecycle.newID, CORE.lifecycle.coordinator, CORE.coordinator,
+        EXIT.coordinator, EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path claimInterval {
+      waypoints: [CORE.lifecycle.rangeLock, CORE.lifecycle.coordinator, CORE.coordinator,
+        EXIT.coordinator, EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path transaction {
+      waypoints: [CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer, EXIT.writer,
+        EXIT.writerPort, EXIT.writerAdapter, writer]
+      current: 1
+    }
+  }
+
+  // 02  Confirm a proposal and record occupancy atomically.
+  walk confirm {
+    label: "Confirm and enqueue"
+    path request {
+      waypoints: [confirm, ENTRY.confirmIn, ENTRY.confirmHandler, ENTRY.confirm, CORE.confirm,
+        CORE.lifecycle.confirm, CORE.lifecycle.confirmAction, CORE.lifecycle.byID,
+        CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator, EXIT.coordinatorPort,
+        EXIT.coordinatorAdapter, coordinator, EXIT.coordinatorAdapter, EXIT.coordinatorPort,
+        EXIT.coordinator, CORE.coordinator, CORE.lifecycle.coordinator, CORE.lifecycle.byID,
+        CORE.lifecycle.load, CORE.lifecycle.commandReader, CORE.commandReader, EXIT.commandReader,
+        EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader, EXIT.commandReaderAdapter,
+        EXIT.commandReaderPort, EXIT.commandReader, CORE.commandReader, CORE.lifecycle.commandReader,
+        CORE.lifecycle.load, CORE.lifecycle.rangeLock, CORE.lifecycle.coordinator, CORE.coordinator,
+        EXIT.coordinator, EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator,
+        EXIT.coordinatorAdapter, EXIT.coordinatorPort, EXIT.coordinator, CORE.coordinator,
+        CORE.lifecycle.coordinator, CORE.lifecycle.rangeLock, CORE.lifecycle.tx,
+        CORE.lifecycle.choose, CORE.lifecycle.approve, CORE.lifecycle.approveResult,
+        CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer, EXIT.writer, EXIT.writerPort,
+        EXIT.writerAdapter, writer, EXIT.writerAdapter, EXIT.writerPort, EXIT.writer, CORE.writer,
+        CORE.lifecycle.writer, CORE.lifecycle.commit]
+      packet one { quantity: 1 at: 0 tau: req(Confirm) }
+    }
+  }
+  flow confirm {
+    label: "Confirm and enqueue"
+    path request {
+      waypoints: [confirm, ENTRY.confirmIn, ENTRY.confirmHandler, ENTRY.confirm, CORE.confirm,
+        CORE.lifecycle.confirm, CORE.lifecycle.confirmAction, CORE.lifecycle.byID,
+        CORE.lifecycle.load, CORE.lifecycle.rangeLock, CORE.lifecycle.tx, CORE.lifecycle.choose,
+        CORE.lifecycle.approve, CORE.lifecycle.approveResult, CORE.lifecycle.commit]
+      current: 1
+    }
+    path claimID {
+      waypoints: [CORE.lifecycle.byID, CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator,
+        EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path readCurrent {
+      waypoints: [CORE.lifecycle.load, CORE.lifecycle.commandReader, CORE.commandReader,
+        EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader]
+      current: 1
+    }
+    path claimInterval {
+      waypoints: [CORE.lifecycle.rangeLock, CORE.lifecycle.coordinator, CORE.coordinator,
+        EXIT.coordinator, EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path transaction {
+      waypoints: [CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer, EXIT.writer,
+        EXIT.writerPort, EXIT.writerAdapter, writer]
+      current: 1
+    }
+    path durableEvent {
+      waypoints: [EXIT.writerAdapter, EXIT.journal, EXIT.outboxAdapter]
+      current: 1
+    }
+  }
+
+  // 03  Reject a pending proposal as its offerer.
+  walk reject {
+    label: "Reject before expiry"
+    path request {
+      waypoints: [reject, ENTRY.rejectIn, ENTRY.rejectHandler, ENTRY.reject, CORE.reject,
+        CORE.lifecycle.reject, CORE.lifecycle.rejectAction, CORE.lifecycle.byID,
+        CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator, EXIT.coordinatorPort,
+        EXIT.coordinatorAdapter, coordinator, EXIT.coordinatorAdapter, EXIT.coordinatorPort,
+        EXIT.coordinator, CORE.coordinator, CORE.lifecycle.coordinator, CORE.lifecycle.byID,
+        CORE.lifecycle.load, CORE.lifecycle.commandReader, CORE.commandReader, EXIT.commandReader,
+        EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader, EXIT.commandReaderAdapter,
+        EXIT.commandReaderPort, EXIT.commandReader, CORE.commandReader, CORE.lifecycle.commandReader,
+        CORE.lifecycle.load, CORE.lifecycle.rangeLock, CORE.lifecycle.coordinator, CORE.coordinator,
+        EXIT.coordinator, EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator,
+        EXIT.coordinatorAdapter, EXIT.coordinatorPort, EXIT.coordinator, CORE.coordinator,
+        CORE.lifecycle.coordinator, CORE.lifecycle.rangeLock, CORE.lifecycle.tx,
+        CORE.lifecycle.choose, CORE.lifecycle.decline, CORE.lifecycle.declineResult,
+        CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer, EXIT.writer, EXIT.writerPort,
+        EXIT.writerAdapter, writer, EXIT.writerAdapter, EXIT.writerPort, EXIT.writer, CORE.writer,
+        CORE.lifecycle.writer, CORE.lifecycle.commit]
+      packet one { quantity: 1 at: 0 tau: req(Reject) }
+    }
+  }
+  flow reject {
+    label: "Reject before expiry"
+    path request {
+      waypoints: [reject, ENTRY.rejectIn, ENTRY.rejectHandler, ENTRY.reject, CORE.reject,
+        CORE.lifecycle.reject, CORE.lifecycle.rejectAction, CORE.lifecycle.byID, CORE.lifecycle.load,
+        CORE.lifecycle.rangeLock, CORE.lifecycle.tx, CORE.lifecycle.choose, CORE.lifecycle.decline,
+        CORE.lifecycle.declineResult, CORE.lifecycle.commit]
+      current: 1
+    }
+    path claimID {
+      waypoints: [CORE.lifecycle.byID, CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator,
+        EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path readCurrent {
+      waypoints: [CORE.lifecycle.load, CORE.lifecycle.commandReader, CORE.commandReader,
+        EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader]
+      current: 1
+    }
+    path claimInterval {
+      waypoints: [CORE.lifecycle.rangeLock, CORE.lifecycle.coordinator, CORE.coordinator,
+        EXIT.coordinator, EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path transaction {
+      waypoints: [CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer, EXIT.writer,
+        EXIT.writerPort, EXIT.writerAdapter, writer]
+      current: 1
+    }
+  }
+
+  // 04  Cancel as a participant within the allowed window.
+  walk cancel {
+    label: "Cancel before start"
+    path request {
+      waypoints: [cancel, ENTRY.cancelIn, ENTRY.cancelHandler, ENTRY.cancel, CORE.cancel,
+        CORE.lifecycle.cancel, CORE.lifecycle.cancelAction, CORE.lifecycle.byID,
+        CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator, EXIT.coordinatorPort,
+        EXIT.coordinatorAdapter, coordinator, EXIT.coordinatorAdapter, EXIT.coordinatorPort,
+        EXIT.coordinator, CORE.coordinator, CORE.lifecycle.coordinator, CORE.lifecycle.byID,
+        CORE.lifecycle.load, CORE.lifecycle.commandReader, CORE.commandReader, EXIT.commandReader,
+        EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader, EXIT.commandReaderAdapter,
+        EXIT.commandReaderPort, EXIT.commandReader, CORE.commandReader, CORE.lifecycle.commandReader,
+        CORE.lifecycle.load, CORE.lifecycle.rangeLock, CORE.lifecycle.coordinator, CORE.coordinator,
+        EXIT.coordinator, EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator,
+        EXIT.coordinatorAdapter, EXIT.coordinatorPort, EXIT.coordinator, CORE.coordinator,
+        CORE.lifecycle.coordinator, CORE.lifecycle.rangeLock, CORE.lifecycle.tx,
+        CORE.lifecycle.choose, CORE.lifecycle.withdraw, CORE.lifecycle.withdrawResult,
+        CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer, EXIT.writer, EXIT.writerPort,
+        EXIT.writerAdapter, writer, EXIT.writerAdapter, EXIT.writerPort, EXIT.writer, CORE.writer,
+        CORE.lifecycle.writer, CORE.lifecycle.commit]
+      packet one { quantity: 1 at: 0 tau: req(Cancel) }
+    }
+  }
+  flow cancel {
+    label: "Cancel before start"
+    path request {
+      waypoints: [cancel, ENTRY.cancelIn, ENTRY.cancelHandler, ENTRY.cancel, CORE.cancel,
+        CORE.lifecycle.cancel, CORE.lifecycle.cancelAction, CORE.lifecycle.byID, CORE.lifecycle.load,
+        CORE.lifecycle.rangeLock, CORE.lifecycle.tx, CORE.lifecycle.choose, CORE.lifecycle.withdraw,
+        CORE.lifecycle.withdrawResult, CORE.lifecycle.commit]
+      current: 1
+    }
+    path claimID {
+      waypoints: [CORE.lifecycle.byID, CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator,
+        EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path readCurrent {
+      waypoints: [CORE.lifecycle.load, CORE.lifecycle.commandReader, CORE.commandReader,
+        EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader]
+      current: 1
+    }
+    path claimInterval {
+      waypoints: [CORE.lifecycle.rangeLock, CORE.lifecycle.coordinator, CORE.coordinator,
+        EXIT.coordinator, EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path transaction {
+      waypoints: [CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer, EXIT.writer,
+        EXIT.writerPort, EXIT.writerAdapter, writer]
+      current: 1
+    }
+  }
+
+  // 05  Maintenance only. Expire a pending proposal at its deadline.
+  walk expire {
+    label: "Expire a proposal"
+    path request {
+      waypoints: [expire, ENTRY.expireIn, ENTRY.expireHandler, ENTRY.expire, CORE.expire,
+        CORE.lifecycle.expire, CORE.lifecycle.expireAction, CORE.lifecycle.commandReader,
+        CORE.commandReader, EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter,
+        commandReader, EXIT.commandReaderAdapter, EXIT.commandReaderPort, EXIT.commandReader,
+        CORE.commandReader, CORE.lifecycle.commandReader, CORE.lifecycle.expireAction,
+        CORE.lifecycle.byID, CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator,
+        EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator, EXIT.coordinatorAdapter,
+        EXIT.coordinatorPort, EXIT.coordinator, CORE.coordinator, CORE.lifecycle.coordinator,
+        CORE.lifecycle.byID, CORE.lifecycle.load, CORE.lifecycle.commandReader, CORE.commandReader,
+        EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader,
+        EXIT.commandReaderAdapter, EXIT.commandReaderPort, EXIT.commandReader, CORE.commandReader,
+        CORE.lifecycle.commandReader, CORE.lifecycle.load, CORE.lifecycle.rangeLock,
+        CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator, EXIT.coordinatorPort,
+        EXIT.coordinatorAdapter, coordinator, EXIT.coordinatorAdapter, EXIT.coordinatorPort,
+        EXIT.coordinator, CORE.coordinator, CORE.lifecycle.coordinator, CORE.lifecycle.rangeLock,
+        CORE.lifecycle.tx, CORE.lifecycle.choose, CORE.lifecycle.timeout,
+        CORE.lifecycle.timeoutResult, CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer,
+        EXIT.writer, EXIT.writerPort, EXIT.writerAdapter, writer, EXIT.writerAdapter, EXIT.writerPort,
+        EXIT.writer, CORE.writer, CORE.lifecycle.writer, CORE.lifecycle.commit]
+      packet one { quantity: 1 at: 0 tau: cmd(Expire) }
+    }
+  }
+  flow expire {
+    label: "Expire a proposal"
+    path request {
+      waypoints: [expire, ENTRY.expireIn, ENTRY.expireHandler, ENTRY.expire, CORE.expire,
+        CORE.lifecycle.expire, CORE.lifecycle.expireAction, CORE.lifecycle.byID, CORE.lifecycle.load,
+        CORE.lifecycle.rangeLock, CORE.lifecycle.tx, CORE.lifecycle.choose, CORE.lifecycle.timeout,
+        CORE.lifecycle.timeoutResult, CORE.lifecycle.commit]
+      current: 1
+    }
+    path selectDue {
+      waypoints: [CORE.lifecycle.expireAction, CORE.lifecycle.commandReader, CORE.commandReader,
+        EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader]
+      current: 1
+    }
+    path claimID {
+      waypoints: [CORE.lifecycle.byID, CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator,
+        EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path readCurrent {
+      waypoints: [CORE.lifecycle.load, CORE.lifecycle.commandReader, CORE.commandReader,
+        EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader]
+      current: 1
+    }
+    path claimInterval {
+      waypoints: [CORE.lifecycle.rangeLock, CORE.lifecycle.coordinator, CORE.coordinator,
+        EXIT.coordinator, EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path transaction {
+      waypoints: [CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer, EXIT.writer,
+        EXIT.writerPort, EXIT.writerAdapter, writer]
+      current: 1
+    }
+  }
+
+  // 06  Maintenance only. Complete a confirmation after the service ends.
+  walk finish {
+    label: "Complete a service"
+    path request {
+      waypoints: [finish, ENTRY.finishIn, ENTRY.finishHandler, ENTRY.finish, CORE.finish,
+        CORE.lifecycle.finish, CORE.lifecycle.finishAction, CORE.lifecycle.commandReader,
+        CORE.commandReader, EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter,
+        commandReader, EXIT.commandReaderAdapter, EXIT.commandReaderPort, EXIT.commandReader,
+        CORE.commandReader, CORE.lifecycle.commandReader, CORE.lifecycle.finishAction,
+        CORE.lifecycle.byID, CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator,
+        EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator, EXIT.coordinatorAdapter,
+        EXIT.coordinatorPort, EXIT.coordinator, CORE.coordinator, CORE.lifecycle.coordinator,
+        CORE.lifecycle.byID, CORE.lifecycle.load, CORE.lifecycle.commandReader, CORE.commandReader,
+        EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader,
+        EXIT.commandReaderAdapter, EXIT.commandReaderPort, EXIT.commandReader, CORE.commandReader,
+        CORE.lifecycle.commandReader, CORE.lifecycle.load, CORE.lifecycle.rangeLock,
+        CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator, EXIT.coordinatorPort,
+        EXIT.coordinatorAdapter, coordinator, EXIT.coordinatorAdapter, EXIT.coordinatorPort,
+        EXIT.coordinator, CORE.coordinator, CORE.lifecycle.coordinator, CORE.lifecycle.rangeLock,
+        CORE.lifecycle.tx, CORE.lifecycle.choose, CORE.lifecycle.complete,
+        CORE.lifecycle.completeResult, CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer,
+        EXIT.writer, EXIT.writerPort, EXIT.writerAdapter, writer, EXIT.writerAdapter, EXIT.writerPort,
+        EXIT.writer, CORE.writer, CORE.lifecycle.writer, CORE.lifecycle.commit]
+      packet one { quantity: 1 at: 0 tau: cmd(Finish) }
+    }
+  }
+  flow finish {
+    label: "Complete a service"
+    path request {
+      waypoints: [finish, ENTRY.finishIn, ENTRY.finishHandler, ENTRY.finish, CORE.finish,
+        CORE.lifecycle.finish, CORE.lifecycle.finishAction, CORE.lifecycle.byID, CORE.lifecycle.load,
+        CORE.lifecycle.rangeLock, CORE.lifecycle.tx, CORE.lifecycle.choose, CORE.lifecycle.complete,
+        CORE.lifecycle.completeResult, CORE.lifecycle.commit]
+      current: 1
+    }
+    path selectEnded {
+      waypoints: [CORE.lifecycle.finishAction, CORE.lifecycle.commandReader, CORE.commandReader,
+        EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader]
+      current: 1
+    }
+    path claimID {
+      waypoints: [CORE.lifecycle.byID, CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator,
+        EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path readCurrent {
+      waypoints: [CORE.lifecycle.load, CORE.lifecycle.commandReader, CORE.commandReader,
+        EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader]
+      current: 1
+    }
+    path claimInterval {
+      waypoints: [CORE.lifecycle.rangeLock, CORE.lifecycle.coordinator, CORE.coordinator,
+        EXIT.coordinator, EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path transaction {
+      waypoints: [CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer, EXIT.writer,
+        EXIT.writerPort, EXIT.writerAdapter, writer]
+      current: 1
+    }
+  }
+
+  // 07  Maintenance only. Apply a trusted confirmation event.
+  // Follow one older conflict through invalidation and later delivery.
+  // Ack the confirmation, poll the invalidation, notify, then ack it.
+  walk reconcile {
+    label: "Invalidate one conflict"
+    path request {
+      waypoints: [reconcile, ENTRY.reconcileIn, ENTRY.reconcileHandler, ENTRY.reconcile,
+        CORE.reconcile, CORE.lifecycle.reconcile, CORE.lifecycle.reconcileAction,
+        CORE.lifecycle.outbox, CORE.outbox, EXIT.outbox, EXIT.outboxPort, EXIT.outboxAdapter, outbox,
+        EXIT.outboxAdapter, EXIT.outboxPort, EXIT.outbox, CORE.outbox, CORE.lifecycle.outbox,
+        CORE.lifecycle.reconcileAction, CORE.lifecycle.candidates, CORE.lifecycle.commandReader,
+        CORE.commandReader, EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter,
+        commandReader, EXIT.commandReaderAdapter, EXIT.commandReaderPort, EXIT.commandReader,
+        CORE.commandReader, CORE.lifecycle.commandReader, CORE.lifecycle.candidates,
+        CORE.lifecycle.byID, CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator,
+        EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator, EXIT.coordinatorAdapter,
+        EXIT.coordinatorPort, EXIT.coordinator, CORE.coordinator, CORE.lifecycle.coordinator,
+        CORE.lifecycle.byID, CORE.lifecycle.load, CORE.lifecycle.commandReader, CORE.commandReader,
+        EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader,
+        EXIT.commandReaderAdapter, EXIT.commandReaderPort, EXIT.commandReader, CORE.commandReader,
+        CORE.lifecycle.commandReader, CORE.lifecycle.load, CORE.lifecycle.rangeLock,
+        CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator, EXIT.coordinatorPort,
+        EXIT.coordinatorAdapter, coordinator, EXIT.coordinatorAdapter, EXIT.coordinatorPort,
+        EXIT.coordinator, CORE.coordinator, CORE.lifecycle.coordinator, CORE.lifecycle.rangeLock,
+        CORE.lifecycle.tx, CORE.lifecycle.choose, CORE.lifecycle.invalidate,
+        CORE.lifecycle.invalidateResult, CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer,
+        EXIT.writer, EXIT.writerPort, EXIT.writerAdapter, writer, EXIT.writerAdapter, EXIT.writerPort,
+        EXIT.writer, CORE.writer, CORE.lifecycle.writer, CORE.lifecycle.commit, CORE.lifecycle.repoll,
+        CORE.lifecycle.outbox, CORE.outbox, EXIT.outbox, EXIT.outboxPort, EXIT.outboxAdapter, outbox,
+        EXIT.outboxAdapter, EXIT.outboxPort, EXIT.outbox, CORE.outbox, CORE.lifecycle.outbox,
+        CORE.lifecycle.repoll, CORE.lifecycle.notify, CORE.lifecycle.notifier, CORE.notifier,
+        EXIT.notifier, EXIT.notifierPort, EXIT.notifierAdapter, notifier, EXIT.notifierAdapter,
+        EXIT.notifierPort, EXIT.notifier, CORE.notifier, CORE.lifecycle.notifier,
+        CORE.lifecycle.notify, CORE.lifecycle.outbox, CORE.outbox, EXIT.outbox, EXIT.outboxPort,
+        EXIT.outboxAdapter, outbox, EXIT.outboxAdapter, EXIT.outboxPort, EXIT.outbox, CORE.outbox,
+        CORE.lifecycle.outbox, CORE.lifecycle.notify]
+      packet one { quantity: 1 at: 0 tau: de(Reconcile) }
+    }
+  }
+  flow reconcile {
+    label: "Invalidate one conflict"
+    path request {
+      waypoints: [reconcile, ENTRY.reconcileIn, ENTRY.reconcileHandler, ENTRY.reconcile,
+        CORE.reconcile, CORE.lifecycle.reconcile, CORE.lifecycle.reconcileAction,
+        CORE.lifecycle.candidates, CORE.lifecycle.byID, CORE.lifecycle.load, CORE.lifecycle.rangeLock,
+        CORE.lifecycle.tx, CORE.lifecycle.choose, CORE.lifecycle.invalidate,
+        CORE.lifecycle.invalidateResult, CORE.lifecycle.commit, CORE.lifecycle.repoll,
+        CORE.lifecycle.notify]
+      current: 1
+    }
+    path nextConfirmation {
+      waypoints: [CORE.lifecycle.reconcileAction, CORE.lifecycle.outbox, CORE.outbox, EXIT.outbox,
+        EXIT.outboxPort, EXIT.outboxAdapter, outbox]
+      current: 1
+    }
+    path readCandidates {
+      waypoints: [CORE.lifecycle.candidates, CORE.lifecycle.commandReader, CORE.commandReader,
+        EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader]
+      current: 1
+    }
+    path claimID {
+      waypoints: [CORE.lifecycle.byID, CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator,
+        EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path readCurrent {
+      waypoints: [CORE.lifecycle.load, CORE.lifecycle.commandReader, CORE.commandReader,
+        EXIT.commandReader, EXIT.commandReaderPort, EXIT.commandReaderAdapter, commandReader]
+      current: 1
+    }
+    path claimInterval {
+      waypoints: [CORE.lifecycle.rangeLock, CORE.lifecycle.coordinator, CORE.coordinator,
+        EXIT.coordinator, EXIT.coordinatorPort, EXIT.coordinatorAdapter, coordinator]
+      current: 1
+    }
+    path transaction {
+      waypoints: [CORE.lifecycle.commit, CORE.lifecycle.writer, CORE.writer, EXIT.writer,
+        EXIT.writerPort, EXIT.writerAdapter, writer]
+      current: 1
+    }
+    path durableEvent {
+      waypoints: [EXIT.writerAdapter, EXIT.journal, EXIT.outboxAdapter]
+      current: 1
+    }
+    path ackAndPoll {
+      waypoints: [CORE.lifecycle.repoll, CORE.lifecycle.outbox, CORE.outbox, EXIT.outbox,
+        EXIT.outboxPort, EXIT.outboxAdapter, outbox]
+      current: 1
+    }
+    path send {
+      waypoints: [CORE.lifecycle.notify, CORE.lifecycle.notifier, CORE.notifier, EXIT.notifier,
+        EXIT.notifierPort, EXIT.notifierAdapter, notifier]
+      current: 1
+    }
+    path ackInvalidation {
+      waypoints: [CORE.lifecycle.notify, CORE.lifecycle.outbox, CORE.outbox, EXIT.outbox,
+        EXIT.outboxPort, EXIT.outboxAdapter, outbox]
+      current: 1
+    }
+  }
+
+  // 08  Display calendar gaps. The snapshot may lag.
+  walk availability {
+    label: "List calendar gaps"
+    path request {
+      waypoints: [availability, ENTRY.availabilityIn, ENTRY.availabilityHandler, ENTRY.availability,
+        CORE.availability, CORE.views.availability, CORE.views.calendar,
+        CORE.views.availabilityReader, CORE.availabilityReader, EXIT.availabilityReader,
+        EXIT.availabilityReaderPort, EXIT.availabilityReaderAdapter, availabilityReader,
+        EXIT.availabilityReaderAdapter, EXIT.availabilityReaderPort, EXIT.availabilityReader,
+        CORE.availabilityReader, CORE.views.availabilityReader, CORE.views.calendar,
+        CORE.views.occupied, CORE.views.spacing, CORE.views.gaps, CORE.views.windows]
+      packet one { quantity: 1 at: 0 tau: req(Availability) }
+    }
+  }
+  flow availability {
+    label: "List calendar gaps"
+    path request {
+      waypoints: [availability, ENTRY.availabilityIn, ENTRY.availabilityHandler, ENTRY.availability,
+        CORE.availability, CORE.views.availability, CORE.views.calendar, CORE.views.occupied,
+        CORE.views.spacing, CORE.views.gaps, CORE.views.windows]
+      current: 1
+    }
+    path readCalendar {
+      waypoints: [CORE.views.calendar, CORE.views.availabilityReader, CORE.availabilityReader,
+        EXIT.availabilityReader, EXIT.availabilityReaderPort, EXIT.availabilityReaderAdapter,
+        availabilityReader]
+      current: 1
+    }
+  }
+
+  // 09  List proposals, reservations and history. The snapshot may lag.
+  walk reservations {
+    label: "List reservations"
+    path request {
+      waypoints: [reservations, ENTRY.reservationsIn, ENTRY.reservationsHandler, ENTRY.reservations,
+        CORE.reservations, CORE.views.reservations, CORE.views.history, CORE.views.reservationsReader,
+        CORE.reservationsReader, EXIT.reservationsReader, EXIT.reservationsReaderPort,
+        EXIT.reservationsReaderAdapter, reservationsReader, EXIT.reservationsReaderAdapter,
+        EXIT.reservationsReaderPort, EXIT.reservationsReader, CORE.reservationsReader,
+        CORE.views.reservationsReader, CORE.views.history, CORE.views.timeline, CORE.views.records,
+        CORE.views.revisions, CORE.views.list]
+      packet one { quantity: 1 at: 0 tau: req(Reservations) }
+    }
+  }
+  flow reservations {
+    label: "List reservations"
+    path request {
+      waypoints: [reservations, ENTRY.reservationsIn, ENTRY.reservationsHandler, ENTRY.reservations,
+        CORE.reservations, CORE.views.reservations, CORE.views.history, CORE.views.timeline,
+        CORE.views.records, CORE.views.revisions, CORE.views.list]
+      current: 1
+    }
+    path readHistory {
+      waypoints: [CORE.views.history, CORE.views.reservationsReader, CORE.reservationsReader,
+        EXIT.reservationsReader, EXIT.reservationsReaderPort, EXIT.reservationsReaderAdapter,
+        reservationsReader]
+      current: 1
+    }
+  }
+}

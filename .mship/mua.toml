@@ -1,0 +1,4 @@
+[commands]
+run = "go run ./cmd/reservation"
+test = "go test -race ./..."
+check = "go vet ./..."

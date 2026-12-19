@@ -1,0 +1,45 @@
+[httpServer]
+direction = "entry"
+transport = "http"
+implements = ["Propose", "Confirm", "Reject", "Cancel", "Availability", "Reservations"]
+params = { origin = "string" }
+
+[goMethods]
+direction = "entry"
+transport = "inProcess"
+implements = ["Expire", "Finish", "Reconcile"]
+
+[sqliteMain]
+direction = "exit"
+implements = ["Writer", "CommandReader", "Reader", "Outbox"]
+params = { path = "string" }
+
+[main]
+direction = "exit"
+implements = ["Writer", "CommandReader", "Reader", "Outbox"]
+params = { dsn = "secret" }
+
+[replica]
+direction = "exit"
+implements = ["Reader"]
+params = { dsn = "secret" }
+
+[mockCatalog]
+direction = "exit"
+implements = ["ServiceCatalog"]
+
+[hostCatalog]
+direction = "exit"
+implements = ["ServiceCatalog"]
+
+[localCoordinator]
+direction = "exit"
+implements = ["Coordinator"]
+
+[sharedCoordinator]
+direction = "exit"
+implements = ["Coordinator"]
+
+[discard]
+direction = "exit"
+implements = ["Notifier"]

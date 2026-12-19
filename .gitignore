@@ -1,0 +1,13 @@
+.DS_Store
+/bin/
+*.db
+*.db-*
+*.sqlite*
+*.env
+# Public engine settings only
+!/.mship/env/local.env
+!/.mship/env/stage.env
+!/.mship/env/prod.env
+.env.*
+*.pem
+*.key

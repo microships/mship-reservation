@@ -1,0 +1,61 @@
+# Six HTTP operations. Maintenance stays in process.
+[propose]
+contract = "Propose"
+transport = "http"
+description = "Create a proposal without occupying time."
+method = "POST"
+path = "/v1/timelines/{timeline_id}/proposals"
+body = ["actor_id", "service_id", "start_at"]
+
+[confirm]
+contract = "Confirm"
+transport = "http"
+description = "Confirm a proposal and record occupancy atomically."
+method = "POST"
+path = "/v1/reservations/{reservation_id}/confirm"
+body = ["actor_id"]
+
+[reject]
+contract = "Reject"
+transport = "http"
+description = "Reject a pending proposal as its offerer."
+method = "POST"
+path = "/v1/reservations/{reservation_id}/reject"
+body = ["actor_id"]
+
+[cancel]
+contract = "Cancel"
+transport = "http"
+description = "Cancel as a participant within the allowed window."
+method = "POST"
+path = "/v1/reservations/{reservation_id}/cancel"
+body = ["actor_id"]
+
+[availability]
+contract = "Availability"
+transport = "http"
+description = "Display calendar gaps. The snapshot may lag."
+method = "GET"
+path = "/v1/timelines/{timeline_id}/availability"
+
+[reservations]
+contract = "Reservations"
+transport = "http"
+description = "List proposals, reservations and history. The snapshot may lag."
+method = "GET"
+path = "/v1/timelines/{timeline_id}/reservations"
+
+[expire]
+contract = "Expire"
+transport = "inProcess"
+description = "Maintenance only. Expire a pending proposal at its deadline."
+
+[finish]
+contract = "Finish"
+transport = "inProcess"
+description = "Maintenance only. Complete a confirmation after the service ends."
+
+[reconcile]
+contract = "Reconcile"
+transport = "inProcess"
+description = "Maintenance only. Apply a trusted confirmation event."
