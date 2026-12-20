@@ -1,0 +1,37 @@
+[commandReader]
+adapter = "sqliteMain"
+path = "data/reservation-users.db"
+
+[writer]
+adapter = "sqliteMain"
+path = "data/reservation-users.db"
+
+[availabilityReader]
+adapter = "sqliteMain"
+path = "data/reservation-users.db"
+
+[reservationsReader]
+adapter = "sqliteMain"
+path = "data/reservation-users.db"
+
+[serviceCatalog]
+adapter = "mockCatalog"
+
+[coordinator]
+adapter = "localCoordinator"
+
+[outbox]
+adapter = "sqliteMain"
+path = "data/reservation-users.db"
+
+[notifier]
+adapter = "discard"
+
+[directory]
+adapter = "sqliteMain"
+path = "data/reservation-users.db"
+
+[tokenVerifier]
+adapter = "authJWKS"
+issuer = "http://127.0.0.1:8082"
+audience = "mship-auth-local"

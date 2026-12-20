@@ -2,6 +2,12 @@ package core
 
 import "time"
 
+// Identity comes from a verified access token. Subject is scoped to its issuer.
+type Identity struct{ Issuer, Subject string }
+
+func (id Identity) Valid() bool { return id.Issuer != "" && id.Subject != "" }
+
+// User holds the local ID and capabilities, independent of the token.
 type User struct {
 	ID       string
 	Offerer  bool

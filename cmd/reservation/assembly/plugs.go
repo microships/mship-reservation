@@ -45,12 +45,10 @@ type port struct {
 	Operations                                     []string
 }
 type adapter struct {
-	Direction, Transport string
-	Implements           []string
-	Params               map[string]string
+	Transport  string
+	Implements []string
+	Params     map[string]string
 }
-
-type bindings map[string]map[string]string
 
 // Load validates the public assembly before any adapter or secret lookup.
 func Load(dir string) (Plan, error) {
@@ -59,9 +57,6 @@ func Load(dir string) (Plan, error) {
 		return Plan{}, err
 	}
 	defer root.Close()
-	if m.Name != "mship-reservation" || m.Version != "0.1.0" || m.MSA != "0.2.0" || m.Format != 2 {
-		return Plan{}, errors.New("unsupported Reservation release or assembly format")
-	}
 	stc, err := loadSTC(root, m.Env)
 	if err != nil {
 		return Plan{}, err
@@ -74,36 +69,18 @@ func Load(dir string) (Plan, error) {
 }
 
 func (p *Plan) loadPlugs(root *os.Root) error {
-	var entries, exits map[string]port
-	var catalog map[string]adapter
-	var plugs struct{ Entry, Exit bindings }
-	for _, f := range []struct {
-		file   string
-		target any
-	}{
-		{"ports/entries", &entries}, {"ports/exits", &exits}, {"adapters", &catalog}, {"plugs/" + p.Environment, &plugs},
-	} {
-		if err := decode(root, "configs/"+f.file+".toml", f.target); err != nil {
+	for _, direction := range []string{"entry", "exit"} {
+		group, err := loadArea(root, direction, p.Environment)
+		if err != nil {
 			return err
 		}
-	}
-	for _, group := range []struct {
-		direction string
-		ports     map[string]port
-		bindings  bindings
-	}{
-		{"entry", entries, plugs.Entry}, {"exit", exits, plugs.Exit},
-	} {
-		if len(group.ports) != len(group.bindings) {
-			return fmt.Errorf("%s plugs differ from inventory", group.direction)
-		}
 		for name, decl := range group.ports {
-			key := FKey(group.direction + "." + name)
-			params := group.bindings[name]
+			key := FKey(direction + "." + name)
+			params := group.plugs[name]
 			selection := FValue{AKey: params["adapter"], AValue: params}
 			delete(params, "adapter")
-			a, ok := catalog[selection.AKey]
-			if !ok || a.Direction != group.direction || a.Transport != decl.Transport || !slices.Contains(a.Implements, decl.Contract) {
+			a, ok := group.adapters[selection.AKey]
+			if !ok || a.Transport != decl.Transport || !slices.Contains(a.Implements, decl.Contract) {
 				return fmt.Errorf("%s: incompatible or missing adapter", key)
 			}
 			if err := validate(key, decl, a, selection); err != nil {
@@ -122,8 +99,16 @@ func (p *Plan) loadPlugs(root *os.Root) error {
 	if len(p.plugs) != len(contracts) {
 		return errors.New("incomplete Reservation inventory")
 	}
+	auth := p.plugs["exit.tokenVerifier"].AValue
+	if p.Environment == "local" {
+		if !strings.HasPrefix(auth["issuer"], "http://127.0.0.1:") || auth["audience"] != "mship-auth-local" {
+			return errors.New("local identity requires a loopback issuer and the local audience")
+		}
+	} else if auth["issuer"] != "$AUTH_ISSUER" || auth["audience"] != "$AUTH_AUDIENCE" {
+		return errors.New("expected host-supplied issuer and audience")
+	}
 	writer := p.plugs["exit.writer"]
-	for _, key := range []FKey{"exit.commandReader", "exit.availabilityReader", "exit.reservationsReader", "exit.outbox"} {
+	for _, key := range []FKey{"exit.commandReader", "exit.availabilityReader", "exit.reservationsReader", "exit.outbox", "exit.directory"} {
 		v := p.plugs[key]
 		if v.AKey != "replica" && (v.AKey != writer.AKey || !maps.Equal(v.AValue, writer.AValue)) {
 			return fmt.Errorf("%s must share the writer's primary", key)
@@ -135,6 +120,9 @@ func (p *Plan) loadPlugs(root *os.Root) error {
 // These are the application contracts the host can actually supply or consume.
 // Adapter declarations alone cannot grant an exit access to a private name.
 var contracts = map[FKey]string{
+	"entry.createUser": "CreateUser", "entry.becomeOfferer": "BecomeOfferer",
+	"entry.publishTimeline": "PublishTimeline", "entry.listTimelines": "ListTimelines",
+	"exit.directory": "Directory", "exit.tokenVerifier": "TokenVerifier",
 	"entry.propose": "Propose", "entry.confirm": "Confirm", "entry.reject": "Reject", "entry.cancel": "Cancel",
 	"entry.availability": "Availability", "entry.reservations": "Reservations",
 	"entry.expire": "Expire", "entry.finish": "Finish", "entry.reconcile": "Reconcile",
@@ -145,6 +133,8 @@ var contracts = map[FKey]string{
 }
 
 var operations = map[string][]string{
+	"Directory":     {"register", "user", "grantOfferer", "publish", "timelines"},
+	"TokenVerifier": {"verify"},
 	"CommandReader": {"timeline", "reservation", "candidates", "snapshot"},
 	"Reader":        {"snapshot"}, "Writer": {"transact"}, "Outbox": {"next", "ack"},
 	"ServiceCatalog": {"lookup"}, "Coordinator": {"acquireReservation", "acquireInterval"},
@@ -155,7 +145,7 @@ func validate(key FKey, d port, a adapter, v FValue) error {
 	if d.Contract == "" || contracts[key] != d.Contract || len(v.AValue) != len(a.Params) {
 		return errors.New("unexpected contract or parameters")
 	}
-	if a.Direction == "entry" {
+	if strings.HasPrefix(string(key), "entry.") {
 		if route, ok := httpapi.Routes[strings.TrimPrefix(string(key), "entry.")]; ok {
 			if v.AKey != "httpServer" || d.Transport != "http" || d.Method != route.Method || d.Path != route.Path || !slices.Equal(d.Body, route.Body) || a.Params["origin"] != "string" || len(v.AValue) != 1 || v.AValue["origin"] == "" {
 				return errors.New("incompatible HTTP binding")
@@ -171,7 +161,12 @@ func validate(key FKey, d port, a adapter, v FValue) error {
 		return errors.New("invalid exit operations or transport")
 	}
 	switch d.Contract {
-	case "Reader", "CommandReader", "Writer", "Outbox":
+	case "TokenVerifier":
+		if v.AKey != "authJWKS" || len(v.AValue) != 2 || a.Params["issuer"] != "string" || a.Params["audience"] != "string" || v.AValue["issuer"] == "" || v.AValue["audience"] == "" {
+			return errors.New("invalid token verifier")
+		}
+		return nil
+	case "Reader", "CommandReader", "Writer", "Outbox", "Directory":
 		switch v.AKey {
 		case "sqliteMain":
 			path := v.AValue["path"]

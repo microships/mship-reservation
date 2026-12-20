@@ -1,8 +1,8 @@
 msn "2.1.0"
 
-// mship-reservation  ·  M type  ·  MSP 0.1.2  ·  MSA 0.2.0
-// Local assembly. Public keys follow configs/ports. Bindings follow plugs/local.toml.
-// The five SQLite roles share data/reservation.db. The worker is a trusted caller.
+// mship-reservation  ·  M type  ·  MSP 0.1.2  ·  MSA 0.4.0
+// Local assembly. Public keys follow the Entry and Exit inventories. Bindings follow plugs/local.toml.
+// The six SQLite roles share data/reservation-users.db. The worker is a trusted caller.
 // One walk and one flow per entry. Calls return on their own trace.
 // Rates are illustrative unit demand, not observed processing limits.
 ship mshipReservation {
@@ -19,6 +19,10 @@ ship mshipReservation {
   input reconcile { sub: "reconcile" }  // internal · Reconcile
   input availability { sub: "availability" }  // GET /v1/timelines/{timeline_id}/availability
   input reservations { sub: "reservations" }  // GET /v1/timelines/{timeline_id}/reservations
+  input createUser { sub: "createUser" }  // POST /v1/users
+  input becomeOfferer { sub: "becomeOfferer" }  // POST /v1/users/me/offerer
+  input publishTimeline { sub: "publishTimeline" }  // POST /v1/timelines
+  input listTimelines { sub: "listTimelines" }  // GET /v1/timelines
 
   output serviceCatalog { sub: "serviceCatalog" }  // ServiceCatalog · lookup
   output coordinator { sub: "coordinator" }  // Coordinator · acquireReservation, acquireInterval
@@ -28,39 +32,50 @@ ship mshipReservation {
   output notifier { sub: "notifier" }  // Notifier · notify
   output availabilityReader { sub: "availabilityReader" }  // Reader · snapshot
   output reservationsReader { sub: "reservationsReader" }  // Reader · snapshot
+  output tokenVerifier { sub: "tokenVerifier" }  // TokenVerifier · verify
+  output directory { sub: "directory" }  // Directory · register, user, grantOfferer, publish, timelines
 
   // 01  ENTRY   internal/entry/httpapi and internal/entry/maintenance.go
-  // Roles come from local fixture identities. Only six entries are HTTP routes.
+  // Bearer tokens identify callers. Only registration skips membership lookup.
   area ENTRY {
     space: local
-    label: "ENTRY  /  6 HTTP + 3 internal"
+    label: "ENTRY  /  10 HTTP + 3 internal"
     at: [0, 0] span: [1, 1]
-    shape: [2, 9] scale: expand
-    pin propose { side: east offset: 78 }
-    pin confirm { side: east offset: 184 }
-    pin reject { side: east offset: 291 }
-    pin cancel { side: east offset: 398 }
-    pin expire { side: east offset: 504 }
-    pin finish { side: east offset: 611 }
-    pin reconcile { side: east offset: 717 }
-    pin availability { side: east offset: 824 }
-    pin reservations { side: east offset: 930 }
+    shape: [2, 13] scale: expand
+    pin propose { side: east offset: 55 }
+    pin confirm { side: east offset: 129 }
+    pin reject { side: east offset: 204 }
+    pin cancel { side: east offset: 279 }
+    pin expire { side: east offset: 353 }
+    pin finish { side: east offset: 428 }
+    pin reconcile { side: east offset: 503 }
+    pin availability { side: east offset: 578 }
+    pin reservations { side: east offset: 652 }
+    pin createUser { side: east offset: 727 }
+    pin becomeOfferer { side: east offset: 802 }
+    pin publishTimeline { side: east offset: 876 }
+    pin listTimelines { side: east offset: 951 }
+    pin access { side: east offset: 690 }
 
     i proposeIn { at: [0, 0] kind: command sub: "POST · proposal" port: in }
     c proposeHandler { at: [1, 0] kind: handler sub: "New proposal" }
     proposeIn -> proposeHandler -> propose
+    proposeIn -> access { fwd { tau: req(Access) } rev { tau: res(Actor) } } geometry { from: east to: west }
 
     i confirmIn { at: [0, 1] kind: command sub: "POST · confirm" port: in }
     c confirmHandler { at: [1, 1] kind: handler sub: "Confirm" }
     confirmIn -> confirmHandler -> confirm
+    confirmIn -> access { fwd { tau: req(Access) } rev { tau: res(Actor) } } geometry { from: east to: west }
 
     i rejectIn { at: [0, 2] kind: command sub: "POST · reject" port: in }
     c rejectHandler { at: [1, 2] kind: handler sub: "Reject" }
     rejectIn -> rejectHandler -> reject
+    rejectIn -> access { fwd { tau: req(Access) } rev { tau: res(Actor) } } geometry { from: east to: west }
 
     i cancelIn { at: [0, 3] kind: command sub: "POST · cancel" port: in }
     c cancelHandler { at: [1, 3] kind: handler sub: "Cancel" }
     cancelIn -> cancelHandler -> cancel
+    cancelIn -> access { fwd { tau: req(Access) } rev { tau: res(Actor) } } geometry { from: east to: west }
 
     i expireIn { at: [0, 4] kind: command sub: "Sweep · due" port: in }
     c expireHandler { at: [1, 4] kind: worker sub: "Expire" }
@@ -77,10 +92,32 @@ ship mshipReservation {
     i availabilityIn { at: [0, 7] kind: query sub: "GET · gaps" port: in }
     c availabilityHandler { at: [1, 7] kind: handler sub: "Availability" }
     availabilityIn -> availabilityHandler -> availability
+    availabilityIn -> access { fwd { tau: req(Access) } rev { tau: res(Actor) } } geometry { from: east to: west }
 
     i reservationsIn { at: [0, 8] kind: query sub: "GET · history" port: in }
     c reservationsHandler { at: [1, 8] kind: handler sub: "Reservations" }
     reservationsIn -> reservationsHandler -> reservations
+    reservationsIn -> access { fwd { tau: req(Access) } rev { tau: res(Actor) } } geometry { from: east to: west }
+
+    i createUserIn { at: [0, 9] kind: command sub: "POST · users" port: in }
+    c createUserHandler { at: [1, 9] kind: handler sub: "Register" }
+    createUserIn -> createUserHandler -> createUser
+    createUserIn -> access { fwd { tau: req(Access) } rev { tau: res(Actor) } } geometry { from: east to: west }
+
+    i becomeOffererIn { at: [0, 10] kind: command sub: "POST · role" port: in }
+    c becomeOffererHandler { at: [1, 10] kind: handler sub: "Add offerer" }
+    becomeOffererIn -> becomeOffererHandler -> becomeOfferer
+    becomeOffererIn -> access { fwd { tau: req(Access) } rev { tau: res(Actor) } } geometry { from: east to: west }
+
+    i publishTimelineIn { at: [0, 11] kind: command sub: "POST · timeline" port: in }
+    c publishTimelineHandler { at: [1, 11] kind: handler sub: "Publish" }
+    publishTimelineIn -> publishTimelineHandler -> publishTimeline
+    publishTimelineIn -> access { fwd { tau: req(Access) } rev { tau: res(Actor) } } geometry { from: east to: west }
+
+    i listTimelinesIn { at: [0, 12] kind: query sub: "GET · timelines" port: in }
+    c listTimelinesHandler { at: [1, 12] kind: handler sub: "Discover" }
+    listTimelinesIn -> listTimelinesHandler -> listTimelines
+    listTimelinesIn -> access { fwd { tau: req(Access) } rev { tau: res(Actor) } } geometry { from: east to: west }
   }
 
   propose -> ENTRY.proposeIn
@@ -92,30 +129,42 @@ ship mshipReservation {
   reconcile -> ENTRY.reconcileIn
   availability -> ENTRY.availabilityIn
   reservations -> ENTRY.reservationsIn
+  createUser -> ENTRY.createUserIn
+  becomeOfferer -> ENTRY.becomeOffererIn
+  publishTimeline -> ENTRY.publishTimelineIn
+  listTimelines -> ENTRY.listTimelinesIn
 
   // 02  CORE   internal/core and internal/core/app
   area CORE {
     space: local
     label: "CORE  /  Reservation"
     at: [1, 0] span: [1, 1]
-    shape: [1, 9] scale: expand
-    pin propose { side: west offset: 78 }
-    pin confirm { side: west offset: 184 }
-    pin reject { side: west offset: 291 }
-    pin cancel { side: west offset: 398 }
-    pin expire { side: west offset: 504 }
-    pin finish { side: west offset: 611 }
-    pin reconcile { side: west offset: 717 }
-    pin availability { side: west offset: 824 }
-    pin reservations { side: west offset: 930 }
-    pin serviceCatalog { side: east offset: 78 }
-    pin coordinator { side: east offset: 184 }
-    pin commandReader { side: east offset: 291 }
-    pin writer { side: east offset: 398 }
-    pin outbox { side: east offset: 611 }
-    pin notifier { side: east offset: 717 }
-    pin availabilityReader { side: east offset: 824 }
-    pin reservationsReader { side: east offset: 930 }
+    shape: [1, 13] scale: expand
+    pin propose { side: west offset: 55 }
+    pin confirm { side: west offset: 129 }
+    pin reject { side: west offset: 204 }
+    pin cancel { side: west offset: 279 }
+    pin expire { side: west offset: 353 }
+    pin finish { side: west offset: 428 }
+    pin reconcile { side: west offset: 503 }
+    pin availability { side: west offset: 578 }
+    pin reservations { side: west offset: 652 }
+    pin createUser { side: west offset: 727 }
+    pin becomeOfferer { side: west offset: 802 }
+    pin publishTimeline { side: west offset: 876 }
+    pin listTimelines { side: west offset: 951 }
+    pin serviceCatalog { side: east offset: 55 }
+    pin coordinator { side: east offset: 129 }
+    pin commandReader { side: east offset: 204 }
+    pin writer { side: east offset: 279 }
+    pin outbox { side: east offset: 428 }
+    pin notifier { side: east offset: 503 }
+    pin availabilityReader { side: east offset: 578 }
+    pin reservationsReader { side: east offset: 652 }
+    pin tokenVerifier { side: east offset: 727 }
+    pin directory { side: east offset: 951 }
+
+    pin access { side: west offset: 690 }
 
     // New and existing reservations converge at the interval claim.
     // The lock covers [start, end + separation). Release interval then ID.
@@ -231,8 +280,8 @@ ship mshipReservation {
       c windows { at: [4, 0] kind: builder sub: "Intervals" }
       c history { at: [0, 1] kind: service sub: "History" }
       c timeline { at: [1, 1] kind: mapper sub: "Timeline" }
-      c records { at: [2, 1] kind: mapper sub: "Reservations" }
-      c revisions { at: [3, 1] kind: service sub: "Creation order" }
+      c records { at: [2, 1] kind: mapper sub: "Check owner" }
+      c revisions { at: [3, 1] kind: service sub: "Own or all" }
       c list { at: [4, 1] kind: builder sub: "List" }
       availability -> calendar -> occupied -> spacing -> gaps -> windows
       calendar -> availabilityReader { fwd { tau: qry(Calendar) } rev { tau: res(Snapshot) } } geometry { from: east to: west }
@@ -240,6 +289,49 @@ ship mshipReservation {
       history -> reservationsReader { fwd { tau: qry(History) } rev { tau: res(Snapshot) } } geometry { from: east to: west }
     }
 
+
+    // HTTP-only preflight. The verifier belongs to the entry boundary.
+    // Claims identify an issuer and subject. CORE receives a local user.
+    area membership {
+      space: local
+      label: "03  /  Access + published timelines"
+      at: [0, 9] span: [1, 4]
+      shape: [6, 4] scale: expand
+      pin access { side: west offset: 35 }
+      pin tokenVerifier { side: east offset: 100 }
+      pin directory { side: east offset: 875 }
+      f guard { at: [3, 0] kind: auth sub: "Bearer JWT" }
+      c actor { at: [4, 0] kind: service sub: "Load roles" }
+      access -> guard { fwd { tau: req(Access) } rev { tau: res(Actor) } }
+      guard -> tokenVerifier { fwd { tau: cmd(Verify) } rev { tau: res(Claims) } }
+      guard -> actor { fwd { tau: req(Access) } rev { tau: res(Actor) } }
+      actor -> directory { fwd { tau: cmd(Directory) } rev { tau: res(Records) } } geometry { from: east to: west }
+      pin createUser { side: west offset: 125 }
+      c identity { at: [0, 0] kind: service sub: "Issuer + sub" }
+      c register { at: [1, 0] kind: rule sub: "Get or create" }
+      c reserver { at: [2, 0] kind: builder sub: "Reserver" }
+      createUser -> identity -> register -> reserver
+      reserver -> directory { fwd { tau: cmd(Directory) } rev { tau: res(Records) } } geometry { from: east to: west }
+      pin becomeOfferer { side: west offset: 375 }
+      c account { at: [0, 1] kind: service sub: "Current user" }
+      c grant { at: [1, 1] kind: rule sub: "Add offerer" }
+      c both { at: [2, 1] kind: builder sub: "Both roles" }
+      becomeOfferer -> account -> grant -> both
+      both -> directory { fwd { tau: cmd(Directory) } rev { tau: res(Records) } } geometry { from: east to: west }
+      pin publishTimeline { side: west offset: 625 }
+      c owner { at: [0, 2] kind: service sub: "Offerer only" }
+      c window { at: [1, 2] kind: rule sub: "Window + gap" }
+      c publish { at: [2, 2] kind: builder sub: "One per owner" }
+      publishTimeline -> owner -> window -> publish
+      publish -> directory { fwd { tau: cmd(Directory) } rev { tau: res(Records) } } geometry { from: east to: west }
+      pin listTimelines { side: west offset: 875 }
+      c discover { at: [0, 3] kind: service sub: "Member" }
+      c listed { at: [1, 3] kind: rule sub: "Published" }
+      c timelines { at: [2, 3] kind: builder sub: "Timelines" }
+      listTimelines -> discover -> listed -> timelines
+      timelines -> directory { fwd { tau: cmd(Directory) } rev { tau: res(Records) } } geometry { from: east to: west }
+    }
+    access -> membership.access { fwd { tau: req(Access) } rev { tau: res(Actor) } }
     propose -> lifecycle.propose
     confirm -> lifecycle.confirm
     reject -> lifecycle.reject
@@ -249,6 +341,10 @@ ship mshipReservation {
     reconcile -> lifecycle.reconcile
     availability -> views.availability
     reservations -> views.reservations
+    createUser -> membership.createUser
+    becomeOfferer -> membership.becomeOfferer
+    publishTimeline -> membership.publishTimeline
+    listTimelines -> membership.listTimelines
     lifecycle.serviceCatalog -> serviceCatalog { fwd { tau: qry(Service) } rev { tau: res(Service) } }
     lifecycle.coordinator -> coordinator { fwd { tau: cmd(Claim) } rev { tau: res(Handle) } }
     lifecycle.commandReader -> commandReader { fwd { tau: qry(Current) } rev { tau: res(Records) } }
@@ -257,8 +353,11 @@ ship mshipReservation {
     lifecycle.notifier -> notifier { fwd { tau: cmd(Notify) } rev { tau: res(Ack) } }
     views.availabilityReader -> availabilityReader { fwd { tau: qry(Calendar) } rev { tau: res(Snapshot) } }
     views.reservationsReader -> reservationsReader { fwd { tau: qry(History) } rev { tau: res(Snapshot) } }
+    membership.tokenVerifier -> tokenVerifier { fwd { tau: cmd(Verify) } rev { tau: res(Claims) } }
+    membership.directory -> directory { fwd { tau: cmd(Directory) } rev { tau: res(Records) } }
   }
 
+  ENTRY.access -> CORE.access { fwd { tau: req(Access) } rev { tau: res(Actor) } }
   ENTRY.propose -> CORE.propose
   ENTRY.confirm -> CORE.confirm
   ENTRY.reject -> CORE.reject
@@ -268,21 +367,27 @@ ship mshipReservation {
   ENTRY.reconcile -> CORE.reconcile
   ENTRY.availability -> CORE.availability
   ENTRY.reservations -> CORE.reservations
+  ENTRY.createUser -> CORE.createUser
+  ENTRY.becomeOfferer -> CORE.becomeOfferer
+  ENTRY.publishTimeline -> CORE.publishTimeline
+  ENTRY.listTimelines -> CORE.listTimelines
 
   // 03  EXIT   internal/exit/local and internal/exit/sqlite
   area EXIT {
     space: local
     label: "EXIT  /  Local adapters"
     at: [2, 0] span: [1, 1]
-    shape: [2, 9] scale: expand
-    pin serviceCatalog { side: west offset: 78 }
-    pin coordinator { side: west offset: 184 }
-    pin commandReader { side: west offset: 291 }
-    pin writer { side: west offset: 398 }
-    pin outbox { side: west offset: 611 }
-    pin notifier { side: west offset: 717 }
-    pin availabilityReader { side: west offset: 824 }
-    pin reservationsReader { side: west offset: 930 }
+    shape: [2, 13] scale: expand
+    pin serviceCatalog { side: west offset: 55 }
+    pin coordinator { side: west offset: 129 }
+    pin commandReader { side: west offset: 204 }
+    pin writer { side: west offset: 279 }
+    pin outbox { side: west offset: 428 }
+    pin notifier { side: west offset: 503 }
+    pin availabilityReader { side: west offset: 578 }
+    pin reservationsReader { side: west offset: 652 }
+    pin tokenVerifier { side: west offset: 727 }
+    pin directory { side: west offset: 951 }
 
     // exit.serviceCatalog  ·  mockCatalog
     i serviceCatalogPort { at: [0, 0] kind: client sub: "Lookup service" port: out }
@@ -332,6 +437,18 @@ ship mshipReservation {
     reservationsReader -> reservationsReaderPort { fwd { tau: qry(History) } rev { tau: res(Snapshot) } }
     reservationsReaderPort -> reservationsReaderAdapter { fwd { tau: qry(History) } rev { tau: res(Snapshot) } }
 
+    // exit.tokenVerifier  ·  authJWKS
+    i tokenVerifierPort { at: [0, 9] kind: client sub: "Verify bearer" port: out }
+    c tokenVerifierAdapter { at: [1, 9] kind: adapter sub: "Auth · JWKS" }
+    tokenVerifier -> tokenVerifierPort { fwd { tau: cmd(Verify) } rev { tau: res(Claims) } }
+    tokenVerifierPort -> tokenVerifierAdapter { fwd { tau: cmd(Verify) } rev { tau: res(Claims) } }
+
+    // exit.directory  ·  sqliteMain
+    i directoryPort { at: [0, 12] kind: repository sub: "Users + roles" port: out }
+    c directoryAdapter { at: [1, 12] kind: database sub: "SQLite · main" }
+    directory -> directoryPort { fwd { tau: cmd(Directory) } rev { tau: res(Records) } }
+    directoryPort -> directoryAdapter { fwd { tau: cmd(Directory) } rev { tau: res(Records) } }
+
     // SaveChange persists both records atomically. Only committed events
     // become visible to Next, including when the process restarts.
     c journal { at: [1, 4] kind: database sub: "Event log" }
@@ -347,6 +464,8 @@ ship mshipReservation {
   CORE.notifier -> EXIT.notifier { fwd { tau: cmd(Notify) } rev { tau: res(Ack) } }
   CORE.availabilityReader -> EXIT.availabilityReader { fwd { tau: qry(Calendar) } rev { tau: res(Snapshot) } }
   CORE.reservationsReader -> EXIT.reservationsReader { fwd { tau: qry(History) } rev { tau: res(Snapshot) } }
+  CORE.tokenVerifier -> EXIT.tokenVerifier { fwd { tau: cmd(Verify) } rev { tau: res(Claims) } }
+  CORE.directory -> EXIT.directory { fwd { tau: cmd(Directory) } rev { tau: res(Records) } }
 
   EXIT.serviceCatalogAdapter -> serviceCatalog { fwd { tau: qry(Service) } rev { tau: res(Service) } }
   EXIT.coordinatorAdapter -> coordinator { fwd { tau: cmd(Claim) } rev { tau: res(Handle) } }
@@ -356,6 +475,8 @@ ship mshipReservation {
   EXIT.notifierAdapter -> notifier { fwd { tau: cmd(Notify) } rev { tau: res(Ack) } }
   EXIT.availabilityReaderAdapter -> availabilityReader { fwd { tau: qry(Calendar) } rev { tau: res(Snapshot) } }
   EXIT.reservationsReaderAdapter -> reservationsReader { fwd { tau: qry(History) } rev { tau: res(Snapshot) } }
+  EXIT.tokenVerifierAdapter -> tokenVerifier { fwd { tau: cmd(Verify) } rev { tau: res(Claims) } }
+  EXIT.directoryAdapter -> directory { fwd { tau: cmd(Directory) } rev { tau: res(Records) } }
 
   // 04  TRAFFIC
   // Each walk follows one successful example, including the adapter replies.
@@ -366,7 +487,15 @@ ship mshipReservation {
   walk propose {
     label: "Propose one slot"
     path request {
-      waypoints: [propose, ENTRY.proposeIn, ENTRY.proposeHandler, ENTRY.propose, CORE.propose,
+      waypoints: [propose, ENTRY.proposeIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier, EXIT.tokenVerifier,
+        EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier, EXIT.tokenVerifierAdapter,
+        EXIT.tokenVerifierPort, EXIT.tokenVerifier, CORE.tokenVerifier, CORE.membership.tokenVerifier,
+        CORE.membership.guard, CORE.membership.actor, CORE.membership.directory, CORE.directory,
+        EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory, EXIT.directoryAdapter,
+        EXIT.directoryPort, EXIT.directory, CORE.directory, CORE.membership.directory,
+        CORE.membership.actor, CORE.membership.guard, CORE.membership.access, CORE.access,
+        ENTRY.access, ENTRY.proposeIn, ENTRY.proposeHandler, ENTRY.propose, CORE.propose,
         CORE.lifecycle.propose, CORE.lifecycle.lead, CORE.lifecycle.offer,
         CORE.lifecycle.commandReader, CORE.commandReader, EXIT.commandReader, EXIT.commandReaderPort,
         EXIT.commandReaderAdapter, commandReader, EXIT.commandReaderAdapter, EXIT.commandReaderPort,
@@ -397,6 +526,21 @@ ship mshipReservation {
         CORE.lifecycle.prepare, CORE.lifecycle.newID, CORE.lifecycle.rangeLock, CORE.lifecycle.tx,
         CORE.lifecycle.choose, CORE.lifecycle.admit, CORE.lifecycle.admitResult,
         CORE.lifecycle.commit]
+      current: 1
+    }
+    path checkAccess {
+      waypoints: [ENTRY.proposeIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard]
+      current: 1
+    }
+    path verifyToken {
+      waypoints: [CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier,
+        EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier]
+      current: 1
+    }
+    path resolveUser {
+      waypoints: [CORE.membership.guard, CORE.membership.actor, CORE.membership.directory,
+        CORE.directory, EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory]
       current: 1
     }
     path readOffer {
@@ -430,7 +574,15 @@ ship mshipReservation {
   walk confirm {
     label: "Confirm and enqueue"
     path request {
-      waypoints: [confirm, ENTRY.confirmIn, ENTRY.confirmHandler, ENTRY.confirm, CORE.confirm,
+      waypoints: [confirm, ENTRY.confirmIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier, EXIT.tokenVerifier,
+        EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier, EXIT.tokenVerifierAdapter,
+        EXIT.tokenVerifierPort, EXIT.tokenVerifier, CORE.tokenVerifier, CORE.membership.tokenVerifier,
+        CORE.membership.guard, CORE.membership.actor, CORE.membership.directory, CORE.directory,
+        EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory, EXIT.directoryAdapter,
+        EXIT.directoryPort, EXIT.directory, CORE.directory, CORE.membership.directory,
+        CORE.membership.actor, CORE.membership.guard, CORE.membership.access, CORE.access,
+        ENTRY.access, ENTRY.confirmIn, ENTRY.confirmHandler, ENTRY.confirm, CORE.confirm,
         CORE.lifecycle.confirm, CORE.lifecycle.confirmAction, CORE.lifecycle.byID,
         CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator, EXIT.coordinatorPort,
         EXIT.coordinatorAdapter, coordinator, EXIT.coordinatorAdapter, EXIT.coordinatorPort,
@@ -456,6 +608,21 @@ ship mshipReservation {
         CORE.lifecycle.confirm, CORE.lifecycle.confirmAction, CORE.lifecycle.byID,
         CORE.lifecycle.load, CORE.lifecycle.rangeLock, CORE.lifecycle.tx, CORE.lifecycle.choose,
         CORE.lifecycle.approve, CORE.lifecycle.approveResult, CORE.lifecycle.commit]
+      current: 1
+    }
+    path checkAccess {
+      waypoints: [ENTRY.confirmIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard]
+      current: 1
+    }
+    path verifyToken {
+      waypoints: [CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier,
+        EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier]
+      current: 1
+    }
+    path resolveUser {
+      waypoints: [CORE.membership.guard, CORE.membership.actor, CORE.membership.directory,
+        CORE.directory, EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory]
       current: 1
     }
     path claimID {
@@ -488,7 +655,15 @@ ship mshipReservation {
   walk reject {
     label: "Reject before expiry"
     path request {
-      waypoints: [reject, ENTRY.rejectIn, ENTRY.rejectHandler, ENTRY.reject, CORE.reject,
+      waypoints: [reject, ENTRY.rejectIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier, EXIT.tokenVerifier,
+        EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier, EXIT.tokenVerifierAdapter,
+        EXIT.tokenVerifierPort, EXIT.tokenVerifier, CORE.tokenVerifier, CORE.membership.tokenVerifier,
+        CORE.membership.guard, CORE.membership.actor, CORE.membership.directory, CORE.directory,
+        EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory, EXIT.directoryAdapter,
+        EXIT.directoryPort, EXIT.directory, CORE.directory, CORE.membership.directory,
+        CORE.membership.actor, CORE.membership.guard, CORE.membership.access, CORE.access,
+        ENTRY.access, ENTRY.rejectIn, ENTRY.rejectHandler, ENTRY.reject, CORE.reject,
         CORE.lifecycle.reject, CORE.lifecycle.rejectAction, CORE.lifecycle.byID,
         CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator, EXIT.coordinatorPort,
         EXIT.coordinatorAdapter, coordinator, EXIT.coordinatorAdapter, EXIT.coordinatorPort,
@@ -514,6 +689,21 @@ ship mshipReservation {
         CORE.lifecycle.reject, CORE.lifecycle.rejectAction, CORE.lifecycle.byID, CORE.lifecycle.load,
         CORE.lifecycle.rangeLock, CORE.lifecycle.tx, CORE.lifecycle.choose, CORE.lifecycle.decline,
         CORE.lifecycle.declineResult, CORE.lifecycle.commit]
+      current: 1
+    }
+    path checkAccess {
+      waypoints: [ENTRY.rejectIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard]
+      current: 1
+    }
+    path verifyToken {
+      waypoints: [CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier,
+        EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier]
+      current: 1
+    }
+    path resolveUser {
+      waypoints: [CORE.membership.guard, CORE.membership.actor, CORE.membership.directory,
+        CORE.directory, EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory]
       current: 1
     }
     path claimID {
@@ -542,7 +732,15 @@ ship mshipReservation {
   walk cancel {
     label: "Cancel before start"
     path request {
-      waypoints: [cancel, ENTRY.cancelIn, ENTRY.cancelHandler, ENTRY.cancel, CORE.cancel,
+      waypoints: [cancel, ENTRY.cancelIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier, EXIT.tokenVerifier,
+        EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier, EXIT.tokenVerifierAdapter,
+        EXIT.tokenVerifierPort, EXIT.tokenVerifier, CORE.tokenVerifier, CORE.membership.tokenVerifier,
+        CORE.membership.guard, CORE.membership.actor, CORE.membership.directory, CORE.directory,
+        EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory, EXIT.directoryAdapter,
+        EXIT.directoryPort, EXIT.directory, CORE.directory, CORE.membership.directory,
+        CORE.membership.actor, CORE.membership.guard, CORE.membership.access, CORE.access,
+        ENTRY.access, ENTRY.cancelIn, ENTRY.cancelHandler, ENTRY.cancel, CORE.cancel,
         CORE.lifecycle.cancel, CORE.lifecycle.cancelAction, CORE.lifecycle.byID,
         CORE.lifecycle.coordinator, CORE.coordinator, EXIT.coordinator, EXIT.coordinatorPort,
         EXIT.coordinatorAdapter, coordinator, EXIT.coordinatorAdapter, EXIT.coordinatorPort,
@@ -568,6 +766,21 @@ ship mshipReservation {
         CORE.lifecycle.cancel, CORE.lifecycle.cancelAction, CORE.lifecycle.byID, CORE.lifecycle.load,
         CORE.lifecycle.rangeLock, CORE.lifecycle.tx, CORE.lifecycle.choose, CORE.lifecycle.withdraw,
         CORE.lifecycle.withdrawResult, CORE.lifecycle.commit]
+      current: 1
+    }
+    path checkAccess {
+      waypoints: [ENTRY.cancelIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard]
+      current: 1
+    }
+    path verifyToken {
+      waypoints: [CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier,
+        EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier]
+      current: 1
+    }
+    path resolveUser {
+      waypoints: [CORE.membership.guard, CORE.membership.actor, CORE.membership.directory,
+        CORE.directory, EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory]
       current: 1
     }
     path claimID {
@@ -821,7 +1034,16 @@ ship mshipReservation {
   walk availability {
     label: "List calendar gaps"
     path request {
-      waypoints: [availability, ENTRY.availabilityIn, ENTRY.availabilityHandler, ENTRY.availability,
+      waypoints: [availability, ENTRY.availabilityIn, ENTRY.access, CORE.access,
+        CORE.membership.access, CORE.membership.guard, CORE.membership.tokenVerifier,
+        CORE.tokenVerifier, EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter,
+        tokenVerifier, EXIT.tokenVerifierAdapter, EXIT.tokenVerifierPort, EXIT.tokenVerifier,
+        CORE.tokenVerifier, CORE.membership.tokenVerifier, CORE.membership.guard,
+        CORE.membership.actor, CORE.membership.directory, CORE.directory, EXIT.directory,
+        EXIT.directoryPort, EXIT.directoryAdapter, directory, EXIT.directoryAdapter,
+        EXIT.directoryPort, EXIT.directory, CORE.directory, CORE.membership.directory,
+        CORE.membership.actor, CORE.membership.guard, CORE.membership.access, CORE.access,
+        ENTRY.access, ENTRY.availabilityIn, ENTRY.availabilityHandler, ENTRY.availability,
         CORE.availability, CORE.views.availability, CORE.views.calendar,
         CORE.views.availabilityReader, CORE.availabilityReader, EXIT.availabilityReader,
         EXIT.availabilityReaderPort, EXIT.availabilityReaderAdapter, availabilityReader,
@@ -839,6 +1061,21 @@ ship mshipReservation {
         CORE.views.spacing, CORE.views.gaps, CORE.views.windows]
       current: 1
     }
+    path checkAccess {
+      waypoints: [ENTRY.availabilityIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard]
+      current: 1
+    }
+    path verifyToken {
+      waypoints: [CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier,
+        EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier]
+      current: 1
+    }
+    path resolveUser {
+      waypoints: [CORE.membership.guard, CORE.membership.actor, CORE.membership.directory,
+        CORE.directory, EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory]
+      current: 1
+    }
     path readCalendar {
       waypoints: [CORE.views.calendar, CORE.views.availabilityReader, CORE.availabilityReader,
         EXIT.availabilityReader, EXIT.availabilityReaderPort, EXIT.availabilityReaderAdapter,
@@ -847,11 +1084,20 @@ ship mshipReservation {
     }
   }
 
-  // 09  List proposals, reservations and history. The snapshot may lag.
+  // 09  Show the owner all history and other users only their own rows.
   walk reservations {
     label: "List reservations"
     path request {
-      waypoints: [reservations, ENTRY.reservationsIn, ENTRY.reservationsHandler, ENTRY.reservations,
+      waypoints: [reservations, ENTRY.reservationsIn, ENTRY.access, CORE.access,
+        CORE.membership.access, CORE.membership.guard, CORE.membership.tokenVerifier,
+        CORE.tokenVerifier, EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter,
+        tokenVerifier, EXIT.tokenVerifierAdapter, EXIT.tokenVerifierPort, EXIT.tokenVerifier,
+        CORE.tokenVerifier, CORE.membership.tokenVerifier, CORE.membership.guard,
+        CORE.membership.actor, CORE.membership.directory, CORE.directory, EXIT.directory,
+        EXIT.directoryPort, EXIT.directoryAdapter, directory, EXIT.directoryAdapter,
+        EXIT.directoryPort, EXIT.directory, CORE.directory, CORE.membership.directory,
+        CORE.membership.actor, CORE.membership.guard, CORE.membership.access, CORE.access,
+        ENTRY.access, ENTRY.reservationsIn, ENTRY.reservationsHandler, ENTRY.reservations,
         CORE.reservations, CORE.views.reservations, CORE.views.history, CORE.views.reservationsReader,
         CORE.reservationsReader, EXIT.reservationsReader, EXIT.reservationsReaderPort,
         EXIT.reservationsReaderAdapter, reservationsReader, EXIT.reservationsReaderAdapter,
@@ -869,10 +1115,223 @@ ship mshipReservation {
         CORE.views.records, CORE.views.revisions, CORE.views.list]
       current: 1
     }
+    path checkAccess {
+      waypoints: [ENTRY.reservationsIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard]
+      current: 1
+    }
+    path verifyToken {
+      waypoints: [CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier,
+        EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier]
+      current: 1
+    }
+    path resolveUser {
+      waypoints: [CORE.membership.guard, CORE.membership.actor, CORE.membership.directory,
+        CORE.directory, EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory]
+      current: 1
+    }
     path readHistory {
       waypoints: [CORE.views.history, CORE.views.reservationsReader, CORE.reservationsReader,
         EXIT.reservationsReader, EXIT.reservationsReaderPort, EXIT.reservationsReaderAdapter,
         reservationsReader]
+      current: 1
+    }
+  }
+
+  // 10  Register the verified identity once as a reserver, or return its existing membership.
+  walk createUser {
+    label: "Register one verified identity"
+    path request {
+      waypoints: [createUser, ENTRY.createUserIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier, EXIT.tokenVerifier,
+        EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier, EXIT.tokenVerifierAdapter,
+        EXIT.tokenVerifierPort, EXIT.tokenVerifier, CORE.tokenVerifier, CORE.membership.tokenVerifier,
+        CORE.membership.guard, CORE.membership.access, CORE.access, ENTRY.access, ENTRY.createUserIn,
+        ENTRY.createUserHandler, ENTRY.createUser, CORE.createUser, CORE.membership.createUser,
+        CORE.membership.identity, CORE.membership.register, CORE.membership.reserver,
+        CORE.membership.directory, CORE.directory, EXIT.directory, EXIT.directoryPort,
+        EXIT.directoryAdapter, directory, EXIT.directoryAdapter, EXIT.directoryPort, EXIT.directory,
+        CORE.directory, CORE.membership.directory, CORE.membership.reserver]
+      packet one { quantity: 1 at: 0 tau: req(CreateUser) }
+    }
+  }
+  flow createUser {
+    label: "Register one verified identity"
+    path request {
+      waypoints: [createUser, ENTRY.createUserIn, ENTRY.createUserHandler, ENTRY.createUser,
+        CORE.createUser, CORE.membership.createUser, CORE.membership.identity,
+        CORE.membership.register, CORE.membership.reserver]
+      current: 1
+    }
+    path checkAccess {
+      waypoints: [ENTRY.createUserIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard]
+      current: 1
+    }
+    path verifyToken {
+      waypoints: [CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier,
+        EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier]
+      current: 1
+    }
+    path saveMembership {
+      waypoints: [CORE.membership.reserver, CORE.membership.directory, CORE.directory, EXIT.directory,
+        EXIT.directoryPort, EXIT.directoryAdapter, directory]
+      current: 1
+    }
+  }
+
+  // 11  Add the offerer role to the caller and retain reserver.
+  walk becomeOfferer {
+    label: "Add the offerer role"
+    path request {
+      waypoints: [becomeOfferer, ENTRY.becomeOffererIn, ENTRY.access, CORE.access,
+        CORE.membership.access, CORE.membership.guard, CORE.membership.tokenVerifier,
+        CORE.tokenVerifier, EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter,
+        tokenVerifier, EXIT.tokenVerifierAdapter, EXIT.tokenVerifierPort, EXIT.tokenVerifier,
+        CORE.tokenVerifier, CORE.membership.tokenVerifier, CORE.membership.guard,
+        CORE.membership.actor, CORE.membership.directory, CORE.directory, EXIT.directory,
+        EXIT.directoryPort, EXIT.directoryAdapter, directory, EXIT.directoryAdapter,
+        EXIT.directoryPort, EXIT.directory, CORE.directory, CORE.membership.directory,
+        CORE.membership.actor, CORE.membership.guard, CORE.membership.access, CORE.access,
+        ENTRY.access, ENTRY.becomeOffererIn, ENTRY.becomeOffererHandler, ENTRY.becomeOfferer,
+        CORE.becomeOfferer, CORE.membership.becomeOfferer, CORE.membership.account,
+        CORE.membership.grant, CORE.membership.both, CORE.membership.directory, CORE.directory,
+        EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory, EXIT.directoryAdapter,
+        EXIT.directoryPort, EXIT.directory, CORE.directory, CORE.membership.directory,
+        CORE.membership.both]
+      packet one { quantity: 1 at: 0 tau: req(BecomeOfferer) }
+    }
+  }
+  flow becomeOfferer {
+    label: "Add the offerer role"
+    path request {
+      waypoints: [becomeOfferer, ENTRY.becomeOffererIn, ENTRY.becomeOffererHandler,
+        ENTRY.becomeOfferer, CORE.becomeOfferer, CORE.membership.becomeOfferer,
+        CORE.membership.account, CORE.membership.grant, CORE.membership.both]
+      current: 1
+    }
+    path checkAccess {
+      waypoints: [ENTRY.becomeOffererIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard]
+      current: 1
+    }
+    path verifyToken {
+      waypoints: [CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier,
+        EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier]
+      current: 1
+    }
+    path resolveUser {
+      waypoints: [CORE.membership.guard, CORE.membership.actor, CORE.membership.directory,
+        CORE.directory, EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory]
+      current: 1
+    }
+    path grantRole {
+      waypoints: [CORE.membership.both, CORE.membership.directory, CORE.directory, EXIT.directory,
+        EXIT.directoryPort, EXIT.directoryAdapter, directory]
+      current: 1
+    }
+  }
+
+  // 12  Publish the caller's single immutable timeline as an offerer.
+  walk publishTimeline {
+    label: "Publish one timeline"
+    path request {
+      waypoints: [publishTimeline, ENTRY.publishTimelineIn, ENTRY.access, CORE.access,
+        CORE.membership.access, CORE.membership.guard, CORE.membership.tokenVerifier,
+        CORE.tokenVerifier, EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter,
+        tokenVerifier, EXIT.tokenVerifierAdapter, EXIT.tokenVerifierPort, EXIT.tokenVerifier,
+        CORE.tokenVerifier, CORE.membership.tokenVerifier, CORE.membership.guard,
+        CORE.membership.actor, CORE.membership.directory, CORE.directory, EXIT.directory,
+        EXIT.directoryPort, EXIT.directoryAdapter, directory, EXIT.directoryAdapter,
+        EXIT.directoryPort, EXIT.directory, CORE.directory, CORE.membership.directory,
+        CORE.membership.actor, CORE.membership.guard, CORE.membership.access, CORE.access,
+        ENTRY.access, ENTRY.publishTimelineIn, ENTRY.publishTimelineHandler, ENTRY.publishTimeline,
+        CORE.publishTimeline, CORE.membership.publishTimeline, CORE.membership.owner,
+        CORE.membership.window, CORE.membership.publish, CORE.membership.directory, CORE.directory,
+        EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory, EXIT.directoryAdapter,
+        EXIT.directoryPort, EXIT.directory, CORE.directory, CORE.membership.directory,
+        CORE.membership.publish]
+      packet one { quantity: 1 at: 0 tau: req(PublishTimeline) }
+    }
+  }
+  flow publishTimeline {
+    label: "Publish one timeline"
+    path request {
+      waypoints: [publishTimeline, ENTRY.publishTimelineIn, ENTRY.publishTimelineHandler,
+        ENTRY.publishTimeline, CORE.publishTimeline, CORE.membership.publishTimeline,
+        CORE.membership.owner, CORE.membership.window, CORE.membership.publish]
+      current: 1
+    }
+    path checkAccess {
+      waypoints: [ENTRY.publishTimelineIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard]
+      current: 1
+    }
+    path verifyToken {
+      waypoints: [CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier,
+        EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier]
+      current: 1
+    }
+    path resolveUser {
+      waypoints: [CORE.membership.guard, CORE.membership.actor, CORE.membership.directory,
+        CORE.directory, EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory]
+      current: 1
+    }
+    path saveTimeline {
+      waypoints: [CORE.membership.publish, CORE.membership.directory, CORE.directory, EXIT.directory,
+        EXIT.directoryPort, EXIT.directoryAdapter, directory]
+      current: 1
+    }
+  }
+
+  // 13  List published timelines for a registered user.
+  walk listTimelines {
+    label: "List published timelines"
+    path request {
+      waypoints: [listTimelines, ENTRY.listTimelinesIn, ENTRY.access, CORE.access,
+        CORE.membership.access, CORE.membership.guard, CORE.membership.tokenVerifier,
+        CORE.tokenVerifier, EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter,
+        tokenVerifier, EXIT.tokenVerifierAdapter, EXIT.tokenVerifierPort, EXIT.tokenVerifier,
+        CORE.tokenVerifier, CORE.membership.tokenVerifier, CORE.membership.guard,
+        CORE.membership.actor, CORE.membership.directory, CORE.directory, EXIT.directory,
+        EXIT.directoryPort, EXIT.directoryAdapter, directory, EXIT.directoryAdapter,
+        EXIT.directoryPort, EXIT.directory, CORE.directory, CORE.membership.directory,
+        CORE.membership.actor, CORE.membership.guard, CORE.membership.access, CORE.access,
+        ENTRY.access, ENTRY.listTimelinesIn, ENTRY.listTimelinesHandler, ENTRY.listTimelines,
+        CORE.listTimelines, CORE.membership.listTimelines, CORE.membership.discover,
+        CORE.membership.listed, CORE.membership.timelines, CORE.membership.directory, CORE.directory,
+        EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory, EXIT.directoryAdapter,
+        EXIT.directoryPort, EXIT.directory, CORE.directory, CORE.membership.directory,
+        CORE.membership.timelines]
+      packet one { quantity: 1 at: 0 tau: req(ListTimelines) }
+    }
+  }
+  flow listTimelines {
+    label: "List published timelines"
+    path request {
+      waypoints: [listTimelines, ENTRY.listTimelinesIn, ENTRY.listTimelinesHandler,
+        ENTRY.listTimelines, CORE.listTimelines, CORE.membership.listTimelines,
+        CORE.membership.discover, CORE.membership.listed, CORE.membership.timelines]
+      current: 1
+    }
+    path checkAccess {
+      waypoints: [ENTRY.listTimelinesIn, ENTRY.access, CORE.access, CORE.membership.access,
+        CORE.membership.guard]
+      current: 1
+    }
+    path verifyToken {
+      waypoints: [CORE.membership.guard, CORE.membership.tokenVerifier, CORE.tokenVerifier,
+        EXIT.tokenVerifier, EXIT.tokenVerifierPort, EXIT.tokenVerifierAdapter, tokenVerifier]
+      current: 1
+    }
+    path resolveUser {
+      waypoints: [CORE.membership.guard, CORE.membership.actor, CORE.membership.directory,
+        CORE.directory, EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory]
+      current: 1
+    }
+    path readPublished {
+      waypoints: [CORE.membership.timelines, CORE.membership.directory, CORE.directory,
+        EXIT.directory, EXIT.directoryPort, EXIT.directoryAdapter, directory]
       current: 1
     }
   }

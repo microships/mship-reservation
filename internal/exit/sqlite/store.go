@@ -54,19 +54,6 @@ func Open(ctx context.Context, path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-// Seed preserves the original immutable offer when the local service restarts.
-func (s *Store) Seed(ctx context.Context, t core.Timeline) error {
-	if err := t.Validate(); err != nil {
-		return err
-	}
-	data, err := json.Marshal(t)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.ExecContext(ctx, "INSERT INTO timelines(id,owner_id,data) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING", t.ID, t.OwnerID, data)
-	return err
-}
-
 func (s *Store) Transact(ctx context.Context, apply func(ports.Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -126,8 +113,8 @@ func (t transaction) save(ctx context.Context, expected uint64, r core.Reservati
 		return err
 	}
 	if expected == 0 {
-		return one(t.tx.ExecContext(ctx, `INSERT INTO reservations(id,timeline_id,created_revision,revision,state,data)
-			VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, r.ID, r.TimelineID, r.CreatedRevision, r.Revision, r.State, data))
+		return one(t.tx.ExecContext(ctx, `INSERT INTO reservations(id,timeline_id,reserver_id,expires_at,created_revision,revision,state,data)
+			VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, r.ID, r.TimelineID, r.ReserverID, r.ExpiresAt.UTC().Format(time.RFC3339Nano), r.CreatedRevision, r.Revision, r.State, data))
 	}
 	return one(t.tx.ExecContext(ctx, `UPDATE reservations SET revision=?,state=?,data=?
 		WHERE id=? AND timeline_id=? AND revision=?`, r.Revision, r.State, data, r.ID, r.TimelineID, expected))

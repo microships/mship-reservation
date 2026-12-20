@@ -1,5 +1,14 @@
 name = 'mship-reservation'
-version = '0.1.0'
-msa = '0.2.0'
-format = 2
+version = '0.2.0'
+msa = '0.4.0'
+format = 3
 env = 'local'
+
+[commands]
+run = "go run ./cmd/reservation"
+test = "go test -race ./..."
+check = "go vet ./..."
+vet = 'mua vet --all'
+meta = 'mua meta run'
+packing = 'mua packing run'
+all = 'mua vet --all && mua packing run'

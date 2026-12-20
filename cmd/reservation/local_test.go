@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -27,58 +26,36 @@ func localPlan(t *testing.T) assembly.Plan {
 	return plan
 }
 
-func start(t *testing.T, dir string) *runtime {
+func propose(t *testing.T, rt *testService, actor string, start time.Time) string {
 	t.Helper()
-	rt, err := openLocal(t.Context(), dir, localPlan(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { rt.store.Close() })
-	return rt
-}
-
-func request(rt *runtime, method, path, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	if body != "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	w := httptest.NewRecorder()
-	rt.handler.ServeHTTP(w, req)
-	return w
-}
-
-const proposals = "/v1/timelines/demo/proposals"
-const byOwner = `{"actor_id":"owner"}`
-
-func propose(t *testing.T, rt *runtime, actor string, start time.Time) string {
-	t.Helper()
-	payload := fmt.Sprintf(`{"actor_id":%q,"service_id":"consultation","start_at":%q}`, actor, start.Format(time.RFC3339Nano))
-	w := request(rt, "POST", proposals, payload)
+	payload := fmt.Sprintf(`{"service_id":"consultation","start_at":%q}`, start.Format(time.RFC3339Nano))
+	w := request(rt, "POST", "/v1/timelines/"+rt.timeline+"/proposals", actor, payload)
 	var got struct {
-		ID    string
-		State string
-		Start time.Time `json:"start_at"`
-		End   time.Time `json:"end_at"`
+		ID      string
+		Expires time.Time `json:"expires_at"`
+		State   string
+		Start   time.Time `json:"start_at"`
+		End     time.Time `json:"end_at"`
 	}
-	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID == "" || got.State != "PROPOSED" || !got.Start.Equal(start) || !got.End.Equal(start.Add(time.Hour)) {
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID == "" || got.State != "PROPOSED" || !got.Expires.Equal(start.Add(-24*time.Hour)) || !got.Start.Equal(start) || !got.End.Equal(start.Add(time.Hour)) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	return "/v1/reservations/" + got.ID
 }
 
 func TestConcurrentHTTPConfirmationsAcrossConnections(t *testing.T) {
-	dir := t.TempDir()
 	// Two hosts share only the database. Their coordinators are independent.
-	left, right := start(t, dir), start(t, dir)
+	left := start(t)
+	right := left.reopen(t)
 	at := time.Now().Add(72 * time.Hour)
 	a, b := propose(t, left, "alice", at), propose(t, right, "bob", at)
-	if w := request(left, "POST", a+"/confirm", `{"actor_id":"alice"}`); w.Code != 403 {
+	if w := request(left, "POST", a+"/confirm", "alice", ""); w.Code != 403 {
 		t.Fatal(w.Code)
 	}
 	gate := make(chan struct{})
 	results := make(chan int, 2)
-	for rt, path := range map[*runtime]string{left: a, right: b} {
-		go func() { <-gate; results <- request(rt, "POST", path+"/confirm", byOwner).Code }()
+	for rt, path := range map[*testService]string{left: a, right: b} {
+		go func() { <-gate; results <- request(rt, "POST", path+"/confirm", "owner", "").Code }()
 	}
 	close(gate)
 	codes := []int{<-results, <-results}
@@ -89,11 +66,11 @@ func TestConcurrentHTTPConfirmationsAcrossConnections(t *testing.T) {
 	if err := left.worker.Drain(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	w := request(right, "GET", "/v1/timelines/demo/reservations", "")
+	w := request(right, "GET", "/v1/timelines/"+right.timeline+"/reservations", "owner", "")
 	if w.Code != 200 || strings.Count(w.Body.String(), "CONFIRMED") != 1 || strings.Count(w.Body.String(), "INVALIDATED") != 1 {
 		t.Fatal(w.Body.String())
 	}
-	w = request(right, "GET", "/v1/timelines/demo/availability", "")
+	w = request(right, "GET", "/v1/timelines/"+right.timeline+"/availability", "alice", "")
 	var gaps []any
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &gaps) != nil || len(gaps) != 2 {
 		t.Fatal(w.Body.String())
@@ -101,21 +78,20 @@ func TestConcurrentHTTPConfirmationsAcrossConnections(t *testing.T) {
 }
 
 func TestReopenWithPendingOutbox(t *testing.T) {
-	dir := t.TempDir()
-	rt := start(t, dir)
+	rt := start(t)
 	at := time.Now().Add(72 * time.Hour)
 	a, b := propose(t, rt, "alice", at), propose(t, rt, "bob", at)
-	if w := request(rt, "POST", a+"/confirm", byOwner); w.Code != 200 {
+	if w := request(rt, "POST", a+"/confirm", "owner", ""); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
-	if w := request(rt, "POST", a+"/cancel", `{"actor_id":"alice"}`); w.Code != 200 {
+	if w := request(rt, "POST", a+"/cancel", "alice", ""); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
 	if err := rt.store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rt = start(t, dir)
-	if w := request(rt, "POST", b+"/confirm", byOwner); w.Code != 409 {
+	rt = rt.reopen(t)
+	if w := request(rt, "POST", b+"/confirm", "owner", ""); w.Code != 409 {
 		t.Fatal(w.Body.String())
 	}
 	c := propose(t, rt, "bob", at)
@@ -125,37 +101,36 @@ func TestReopenWithPendingOutbox(t *testing.T) {
 	if _, err := rt.store.Next(t.Context()); err != ports.ErrEmpty {
 		t.Fatal(err)
 	}
-	if w := request(rt, "POST", c+"/reject", byOwner); w.Code != 200 {
+	if w := request(rt, "POST", c+"/reject", "owner", ""); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
-	_, rows, err := rt.store.Snapshot(t.Context(), demo)
+	_, rows, err := rt.store.Snapshot(t.Context(), rt.timeline)
 	if err != nil || len(rows) != 3 || rows[0].State != core.Canceled || rows[1].State != core.Invalidated || rows[2].State != core.Rejected {
 		t.Fatal(rows, err)
 	}
 }
 
 func TestHTTPBoundaries(t *testing.T) {
-	rt := start(t, t.TempDir())
+	rt := start(t)
+	proposals := "/v1/timelines/" + rt.timeline + "/proposals"
 	for _, tc := range []struct {
 		method, path, body string
 		status             int
 	}{
-		{"POST", "/v1/reservations/a/expire", byOwner, 404},
-		{"POST", "/v1/reservations/a/finish", byOwner, 404},
-		{"POST", "/v1/reconcile", byOwner, 404},
+		{"POST", "/v1/reservations/a/expire", "", 404},
+		{"POST", "/v1/reservations/a/finish", "", 404},
+		{"POST", "/v1/reconcile", "", 404},
 		{"GET", proposals, "", 405},
 		{"GET", "/v1/timelines/other/availability", "", 404},
 		{"POST", proposals, "", 415},
-		{"POST", proposals, `{"actor_id":"alice","service_id":"consultation","start_at":"yesterday"}`, 400},
-		{"POST", proposals, `{"actor_id":"alice","service_id":"consultation","start_at":"2000-01-01T00:00:00Z"}`, 422},
-		{"POST", "/v1/reservations/a/confirm", `{"actor_id":"alice","actor_id":"owner"}`, 400},
-		{"POST", "/v1/reservations/a/cancel", `{"actor_id":"bob","state":"CONFIRMED"}`, 400},
-		{"POST", "/v1/reservations/a/confirm", `{"actor_id":"unknown"}`, 403},
-		{"POST", "/v1/reservations/a/confirm", byOwner, 404},
+		{"POST", proposals, `{"service_id":"consultation","start_at":"yesterday"}`, 400},
+		{"POST", proposals, `{"service_id":"consultation","start_at":"2000-01-01T00:00:00Z"}`, 422},
+		{"POST", proposals, `{"service_id":"consultation","service_id":"x","start_at":"2030-01-01T00:00:00Z"}`, 400},
+		{"POST", "/v1/reservations/a/cancel", `{"state":"CONFIRMED"}`, 400},
+		{"POST", "/v1/reservations/a/confirm", `{"actor_id":"unknown"}`, 400},
+		{"POST", "/v1/reservations/a/confirm", "", 404},
 	} {
-		if w := request(rt, tc.method, tc.path, tc.body); w.Code != tc.status {
-			t.Errorf("%s %s got %d want %d: %s", tc.method, tc.path, w.Code, tc.status, w.Body.String())
-		}
+		rt.expect(t, tc.method, tc.path, "alice", tc.body, tc.status)
 	}
 	plan := localPlan(t)
 	plan.Origin = "http://0.0.0.0:8083"
@@ -163,20 +138,20 @@ func TestHTTPBoundaries(t *testing.T) {
 		t.Fatal("nonlocal listener accepted")
 	}
 	plan.Origin = "http://127.0.0.1:8083"
-	plan.Environment = "prod"
+	plan.Environment = "production"
 	if _, err := openLocal(t.Context(), t.TempDir(), plan); err == nil {
 		t.Fatal("demo in production")
 	}
 }
 
 func TestRollbackLeavesNoConfirmationOrEvent(t *testing.T) {
-	rt := start(t, t.TempDir())
+	rt := start(t)
 	ctx := t.Context()
 	path := propose(t, rt, "alice", time.Now().Add(72*time.Hour))
 	id := strings.TrimPrefix(path, "/v1/reservations/")
 	rollback := errors.New("forced rollback")
 	err := rt.store.Transact(ctx, func(tx ports.Tx) error {
-		tl, err := tx.Timeline(ctx, demo)
+		tl, err := tx.Timeline(ctx, rt.timeline)
 		if err != nil {
 			return err
 		}
@@ -184,11 +159,11 @@ func TestRollbackLeavesNoConfirmationOrEvent(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		d, err := tx.Decide(ctx, demo)
+		d, err := tx.Decide(ctx, rt.timeline)
 		if err != nil {
 			return err
 		}
-		change, err := r.Confirm(tl, core.User{ID: "owner", Offerer: true}, d, core.Evidence{})
+		change, err := r.Confirm(tl, core.User{ID: rt.ownerID, Offerer: true}, d, core.Evidence{})
 		if err != nil {
 			return err
 		}
@@ -207,7 +182,7 @@ func TestRollbackLeavesNoConfirmationOrEvent(t *testing.T) {
 	if _, err := rt.store.Next(ctx); err != ports.ErrEmpty {
 		t.Fatal(err)
 	}
-	if w := request(rt, "POST", path+"/confirm", byOwner); w.Code != 200 {
+	if w := request(rt, "POST", path+"/confirm", "owner", ""); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
 }

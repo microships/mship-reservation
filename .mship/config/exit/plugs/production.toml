@@ -1,0 +1,37 @@
+[commandReader]
+adapter = "main"
+dsn = "$MAIN_DSN"
+
+[writer]
+adapter = "main"
+dsn = "$MAIN_DSN"
+
+[availabilityReader]
+adapter = "replica"
+dsn = "$REPLICA_DSN"
+
+[reservationsReader]
+adapter = "main"
+dsn = "$MAIN_DSN"
+
+[serviceCatalog]
+adapter = "hostCatalog"
+
+[coordinator]
+adapter = "sharedCoordinator"
+
+[outbox]
+adapter = "main"
+dsn = "$MAIN_DSN"
+
+[notifier]
+adapter = "discard"
+
+[directory]
+adapter = "main"
+dsn = "$MAIN_DSN"
+
+[tokenVerifier]
+adapter = "authJWKS"
+issuer = "$AUTH_ISSUER"
+audience = "$AUTH_AUDIENCE"

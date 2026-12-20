@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,7 +14,7 @@ import (
 	"github.com/microships/mship-reservation/internal/core/ports"
 )
 
-// Resolve is supplied by the host. It is only called for authorized DSN names.
+// Resolve is supplied by the host. It is only called for authorized storage and verifier names.
 type Resolve func(environment, name string) (string, bool)
 
 // Inject delivers a private copy of each binding, exits before entries.
@@ -29,11 +30,15 @@ func (p Plan) Inject(resolve Resolve, bind func(FKey, FValue) error) error {
 	inputs := make(map[string]string)
 	for _, key := range keys {
 		value, _ := p.Lookup(key)
-		if token := value.AValue["dsn"]; token != "" {
+		for _, param := range []string{"dsn", "issuer", "audience"} {
+			token := value.AValue[param]
+			if !strings.HasPrefix(token, "$") {
+				continue
+			}
 			name := strings.TrimPrefix(token, "$")
 			if _, ok := inputs[name]; !ok {
 				if resolve == nil {
-					return fmt.Errorf("%s: missing DSN resolver", key)
+					return fmt.Errorf("%s: missing input resolver", key)
 				}
 				input, found := resolve(p.Environment, name)
 				if !found || input == "" {
@@ -41,7 +46,7 @@ func (p Plan) Inject(resolve Resolve, bind func(FKey, FValue) error) error {
 				}
 				inputs[name] = input
 			}
-			value.AValue["dsn"] = inputs[name]
+			value.AValue[param] = inputs[name]
 		}
 		values[key] = value
 	}
@@ -71,6 +76,8 @@ type Application struct {
 	ports.Commands
 	ports.Queries
 	ports.Maintenance
+	Directory     ports.Directory
+	RequireToken  func(http.Handler) http.Handler
 	CommandReader ports.Reader
 	Outbox        ports.Outbox
 	Notifier      ports.Notifier
@@ -97,6 +104,8 @@ func (p Plan) Assemble(h Host) (Application, error) {
 	var queries app.Queries
 	result := Application{Commands: &commands, Maintenance: &commands, Queries: &queries, entries: make(map[FKey]any)}
 	methods := map[FKey]any{
+		"entry.createUser": result.CreateUser, "entry.becomeOfferer": result.BecomeOfferer,
+		"entry.publishTimeline": result.PublishTimeline, "entry.listTimelines": result.ListTimelines,
 		"entry.propose": result.Propose, "entry.confirm": result.Confirm,
 		"entry.reject": result.Reject, "entry.cancel": result.Cancel,
 		"entry.availability": result.Availability, "entry.reservations": result.Reservations,
@@ -121,6 +130,13 @@ func (p Plan) Assemble(h Host) (Application, error) {
 		}
 		var ok bool
 		switch k {
+		case "exit.tokenVerifier":
+			result.RequireToken, ok = instance.(func(http.Handler) http.Handler)
+			ok = ok && result.RequireToken != nil
+		case "exit.directory":
+			result.Directory, ok = instance.(ports.Directory)
+			queries.Directory = result.Directory
+			commands.Directory = result.Directory
 		case "exit.writer":
 			commands.Writer, ok = instance.(ports.Writer)
 		case "exit.commandReader":

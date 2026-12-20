@@ -1,0 +1,12 @@
+[entry]
+pins = 13
+adapters = 2
+
+[core]
+components = 58
+connections = 56
+interconnectivity = 0.016939
+
+[exit]
+pins = 10
+adapters = 9

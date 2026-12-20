@@ -39,7 +39,7 @@ func serve(ctx context.Context) error {
 	server := http.Server{Handler: rt.handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: time.Minute}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
-	log.Printf("Reservation local at %s (demo identities only)", plan.Origin)
+	log.Printf("Reservation local at %s (Bearer authentication required)", plan.Origin)
 	events := time.NewTicker(time.Second)
 	defer events.Stop()
 	sweep := time.NewTicker(time.Minute)
@@ -64,7 +64,7 @@ func serve(ctx context.Context) error {
 				log.Printf("outbox: %v", err)
 			}
 		case now := <-sweep.C:
-			if err := rt.worker.Sweep(ctx, demo, now); err != nil {
+			if err := rt.worker.SweepAll(ctx, now); err != nil {
 				log.Printf("maintenance: %v", err)
 			}
 		}

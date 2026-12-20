@@ -1,0 +1,8 @@
+[httpServer]
+transport = "http"
+implements = ["CreateUser", "BecomeOfferer", "PublishTimeline", "ListTimelines", "Propose", "Confirm", "Reject", "Cancel", "Availability", "Reservations"]
+params = { origin = "string" }
+
+[goMethods]
+transport = "inProcess"
+implements = ["Expire", "Finish", "Reconcile"]

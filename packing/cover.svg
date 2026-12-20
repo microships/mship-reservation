@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" role="img" aria-labelledby="title">
+  <title id="title">mship-reservation · Assembly overview</title>
+  <rect width="1200" height="630" fill="#0b1928"/>
+  <g font-family="monospace" fill="#e7f2fa">
+    <text x="72" y="80" font-size="22" letter-spacing="5" fill="#6be0cb">MICROSHIPS / ASSEMBLY</text>
+    <text x="72" y="188" font-size="72" font-weight="bold">mship-reservation</text>
+    <g stroke="#5bc6bc" stroke-width="3" fill="#132c40">
+      <path d="M0 365H1200 M0 395H1200 M0 425H1200"/>
+      <rect x="72" y="286" width="284" height="206" rx="14"/>
+      <rect x="458" y="254" width="284" height="270" rx="14" fill="#194344"/>
+      <rect x="844" y="286" width="284" height="206" rx="14"/>
+    </g>
+    <g text-anchor="middle" font-size="22">
+      <g fill="#8ef1d5" letter-spacing="4"><text x="214" y="337">ENTRY</text><text x="600" y="337">CORE</text><text x="986" y="337">EXIT</text></g>
+      <g font-size="44" font-weight="bold"><text x="214" y="405">13 pins</text><text x="600" y="405">58</text><text x="986" y="405">10 pins</text></g>
+      <text x="214" y="454">2 adapters</text><text x="600" y="454">components</text><text x="986" y="454">9 adapters</text>
+    </g>
+    <text x="72" y="583" font-size="20" fill="#9eb8cc">Root pins verified against MSN</text>
+    <text x="1128" y="583" text-anchor="end" font-size="20" fill="#9eb8cc">MSA 0.4.0</text>
+  </g>
+</svg>

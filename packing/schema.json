@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "name": "mship-reservation",
+  "version": "0.2.0",
+  "msa": "0.4.0",
+  "format": 3,
+  "environments": [
+    "local",
+    "stage",
+    "production"
+  ],
+  "presentation": "info.md",
+  "cover": "cover.svg",
+  "circuitry-cover": "msn_design.svg",
+  "report": "msa_report.md",
+  "metadata": "meta.toml",
+  "diagrams": {
+    "component": "docs/component-diagram.md",
+    "data": "docs/data-diagram.md",
+    "flow": "docs/flow-diagram.md"
+  },
+  "circuit": {
+    "png": "msn_design.png",
+    "source": "msn_design.msn",
+    "svg": "msn_design.svg"
+  }
+}

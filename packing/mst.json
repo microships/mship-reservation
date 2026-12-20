@@ -1,0 +1,26 @@
+{
+  "mst": "0.2.0",
+  "tag": "M31-mship-reservation-0.2.0",
+  "portrait": "portrait.svg",
+  "class": "M",
+  "name": "mship-reservation",
+  "version": "0.2.0",
+  "components": 58,
+  "connections": 56,
+  "size": 3,
+  "complexity": 1,
+  "sha256": {
+    "cover.svg": "394319ad23df0f4733d7acb9a38b8bdea906b43aadf0ca7e5115cde2e009f59e",
+    "docs/component-diagram.md": "7e004db71a907e611fe09485e02095f8c2ee15f6ded43c3153c4025ab4ea171f",
+    "docs/data-diagram.md": "321fff337119997378e1637a319aab5f9aae163f267212bcba45254dcbd6bfa1",
+    "docs/flow-diagram.md": "56a1af904ba9197c2818c429ef6128d7842900d21e5d20684eae9552937e01ba",
+    "info.md": "68ab95d7b96a98a36444f8249b9b0b84ab8794494837791f53e7d4be14712185",
+    "meta.toml": "79e72cd2c8c5af2c586f1efe8c0434b4b02831cf48d9bf1135514760e3bd6286",
+    "msa_report.md": "8e0cd5cf15cfb899672e3833e9dd5f844b2430d386db44d11a66db584aaa63ba",
+    "msn_design.msn": "b4929d3fb0377d1e0344c5b0efb92b45294a9928a9d4fee30ccbc929077f0b16",
+    "msn_design.png": "b017c81b271569e723c060ba153fe1986d2a47fb9b6cfb6cc9869c257c7c593a",
+    "msn_design.svg": "32ac1a5d535f44b5174d3a8204cc023f2f9da1431ca355c56bc64a685b976da2",
+    "portrait.svg": "15d190ad7a73af9ddc8d05bcb96c4d14d2d385dada27ad4d80b0ccdba4ad68d5",
+    "schema.json": "2708390446345f90cc9b920969ef6a1b3f9f74a3c44b7d1133d948a091bae87b"
+  }
+}

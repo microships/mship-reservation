@@ -3,7 +3,9 @@ module github.com/microships/mship-reservation
 go 1.26.12
 
 require (
+	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/google/uuid v1.6.0
+	github.com/microships/mship-auth v0.2.0
 	github.com/pelletier/go-toml/v2 v2.4.3
 	modernc.org/sqlite v1.46.2
 )

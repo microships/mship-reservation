@@ -1,0 +1,50 @@
+[createUser]
+adapter = "httpServer"
+origin = "$RESERVATION_ORIGIN"
+
+[becomeOfferer]
+adapter = "httpServer"
+origin = "$RESERVATION_ORIGIN"
+
+[publishTimeline]
+adapter = "httpServer"
+origin = "$RESERVATION_ORIGIN"
+
+[listTimelines]
+adapter = "httpServer"
+origin = "$RESERVATION_ORIGIN"
+
+[propose]
+adapter = "httpServer"
+origin = "$RESERVATION_ORIGIN"
+
+[confirm]
+adapter = "httpServer"
+origin = "$RESERVATION_ORIGIN"
+
+[reject]
+adapter = "httpServer"
+origin = "$RESERVATION_ORIGIN"
+
+[cancel]
+adapter = "httpServer"
+origin = "$RESERVATION_ORIGIN"
+
+[availability]
+adapter = "httpServer"
+origin = "$RESERVATION_ORIGIN"
+
+[reservations]
+adapter = "httpServer"
+origin = "$RESERVATION_ORIGIN"
+
+[expire]
+adapter = "goMethods"
+
+[finish]
+adapter = "goMethods"
+
+[reconcile]
+adapter = "goMethods"
+
+# Primary reads and writes must share a store. Only query readers may use a replica.

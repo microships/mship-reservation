@@ -1,11 +1,12 @@
 # D · Data diagram
 
-[C · Components](01-components.md) · [Design index](../README.md) · [F · Flows](03-flows.md)
+[C · Components](component-diagram.md) · [Design index](https://github.com/microships/mship-reservation/blob/v0.2.0/README.md) · [F · Flows](flow-diagram.md)
 
 A timeline has capacity one. Its owner, interval and minimum separation are immutable in this version. An offerer can also reserve. Each offerer has at most one timeline. IDs identify records independently of that restriction.
 
 ```mermaid
 erDiagram
+  USER ||--|{ USER_ROLE : holds
   USER ||--o| TIMELINE : offers
   USER ||--o{ RESERVATION : requests
   USER ||--o{ SERVICE : supplies
@@ -16,12 +17,16 @@ erDiagram
 
   USER {
     string id PK
-    bool offerer
-    bool reserver
+    string issuer
+    string subject
+  }
+  USER_ROLE {
+    string user_id PK,FK
+    string role PK
   }
   TIMELINE {
     string id PK
-    string owner_id UK
+    string owner_id UK,FK
     instant start_at
     instant end_at
     duration separation
@@ -69,7 +74,14 @@ This is a logical model. The catalog owns the current service. A reservation kee
 
 ### Local persistence
 
-The [SQLite schema](../internal/exit/sqlite/schema.sql) indexes identifiers, revisions, state and event delivery. Each row keeps a JSON snapshot of the corresponding domain value. The service and STC snapshots are embedded in the reservation. Local users and the service catalog are fixtures. Acknowledging an event leaves the confirmation history available for subsequent decisions.
+The [SQLite schema](https://github.com/microships/mship-reservation/blob/v0.2.0/internal/exit/sqlite/schema.sql) enforces a unique pair of issuer and subject. A renewed token maps to the same local UUID. The same subject at a different issuer has a separate account. Registration creates the user and its `reserver` grant atomically. Repeated registration preserves `offerer`. Neither access tokens nor Auth profiles are stored.
+
+$$
+(\mathrm{iss},\mathrm{sub}) \longmapsto u.\mathrm{id},\qquad
+\{\mathrm{reserver}\} \subseteq \mathrm{roles}(u) \subseteq \{\mathrm{reserver},\mathrm{offerer}\}
+$$
+
+The owner and reserver columns reference local user IDs. Published timelines have a unique owner. SQLite stores state and the STC-derived `expires_at` alongside the reservation snapshot. The service and both STC values stay in that snapshot. Acknowledging an event retains confirmation history. The local service catalog supplies a mock consultation for each timeline.
 
 ## Time and occupancy
 
@@ -108,7 +120,7 @@ For example, a 09:00–12:00 offer with a 10:00–11:00 confirmation and 15 minu
 
 ## State time constraints (STC) and proposal deadline
 
-The engine reads `STC_PROPOSAL` and `STC_CONFIRMED` from the [selected configuration](../README.md#engine-configuration). Each reservation snapshots these durations at admission. Deploying new settings affects only new proposals, including new proposals on existing timelines. Minimum separation stays with the timeline because all concurrent acquisitions there must agree on their footprint.
+The engine reads `STC_PROPOSAL` and `STC_CONFIRMED` from the [selected configuration](https://github.com/microships/mship-reservation/blob/v0.2.0/README.md#engine-configuration). Each reservation snapshots these durations at admission. Deploying new settings affects only new proposals, including new proposals on existing timelines. Minimum separation stays with the timeline because all concurrent acquisitions there must agree on their footprint.
 
 At the authoritative evaluation instant $\tau$, the minimum proposal window is $\Delta_p\ge0$ and the confirmation lead is $\Delta_c\ge0$.
 

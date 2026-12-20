@@ -37,3 +37,13 @@ description = "Deliver events from the same store as the writer."
 contract = "Notifier"
 operations = ["notify"]
 description = "Optional notification delivery, deduplicated by event ID."
+
+[directory]
+contract = "Directory"
+operations = ["register", "user", "grantOfferer", "publish", "timelines"]
+description = "Authoritative users, role grants and published timelines."
+
+[tokenVerifier]
+contract = "TokenVerifier"
+operations = ["verify"]
+description = "Verify access tokens at the HTTP boundary with public keys from the configured issuer."

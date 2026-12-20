@@ -1,0 +1,30 @@
+[sqliteMain]
+implements = ["Writer", "CommandReader", "Reader", "Outbox", "Directory"]
+params = { path = "string" }
+
+[main]
+implements = ["Writer", "CommandReader", "Reader", "Outbox", "Directory"]
+params = { dsn = "secret" }
+
+[replica]
+implements = ["Reader"]
+params = { dsn = "secret" }
+
+[mockCatalog]
+implements = ["ServiceCatalog"]
+
+[hostCatalog]
+implements = ["ServiceCatalog"]
+
+[localCoordinator]
+implements = ["Coordinator"]
+
+[sharedCoordinator]
+implements = ["Coordinator"]
+
+[discard]
+implements = ["Notifier"]
+
+[authJWKS]
+implements = ["TokenVerifier"]
+params = { issuer = "string", audience = "string" }

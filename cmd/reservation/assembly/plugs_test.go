@@ -11,7 +11,7 @@ import (
 )
 
 func TestInjectProfiles(t *testing.T) {
-	for _, env := range []string{"local", "stage", "prod"} {
+	for _, env := range []string{"local", "stage", "production"} {
 		t.Run(env, func(t *testing.T) {
 			cleanEnv(t)
 			t.Setenv("MSA_ENV", env)
@@ -34,7 +34,7 @@ func TestInjectProfiles(t *testing.T) {
 					t.Fatal(k)
 				}
 				if strings.HasPrefix(string(k), "entry.") {
-					if exits != 8 || (v.AKey != "goMethods" && v.AKey != "httpServer") {
+					if exits != 10 || (v.AKey != "goMethods" && v.AKey != "httpServer") {
 						t.Fatal(k)
 					}
 					entries++
@@ -44,14 +44,14 @@ func TestInjectProfiles(t *testing.T) {
 				got[k] = v
 				return nil
 			})
-			if err != nil || entries != 9 || exits != 8 {
+			if err != nil || entries != 13 || exits != 10 {
 				t.Fatal(entries, exits, err)
 			}
-			for _, key := range []assembly.FKey{"exit.commandReader", "exit.writer", "exit.availabilityReader", "exit.reservationsReader", "exit.outbox"} {
+			for _, key := range []assembly.FKey{"exit.commandReader", "exit.writer", "exit.availabilityReader", "exit.reservationsReader", "exit.outbox", "exit.directory"} {
 				v := got[key]
 				switch {
 				case env == "local":
-					if v.AKey != "sqliteMain" || v.AValue["path"] != "data/reservation.db" || len(calls) != 0 {
+					if v.AKey != "sqliteMain" || v.AValue["path"] != "data/reservation-users.db" || len(calls) != 0 {
 						t.Fatal(key, v)
 					}
 				case v.AKey == "replica":
@@ -62,6 +62,12 @@ func TestInjectProfiles(t *testing.T) {
 					if v.AKey != "main" || v.AValue["dsn"] != "fake-MAIN_DSN" || calls["MAIN_DSN"] != 1 {
 						t.Fatal(key, v)
 					}
+				}
+			}
+			if env != "local" {
+				auth := got["exit.tokenVerifier"].AValue
+				if auth["issuer"] != "fake-AUTH_ISSUER" || auth["audience"] != "fake-AUTH_AUDIENCE" || calls["AUTH_ISSUER"] != 1 || calls["AUTH_AUDIENCE"] != 1 {
+					t.Fatal(auth, calls)
 				}
 			}
 			got["exit.writer"].AValue["dsn"] = "modified"
@@ -78,7 +84,7 @@ func TestInjectProfiles(t *testing.T) {
 
 func TestInjectionFailure(t *testing.T) {
 	cleanEnv(t)
-	t.Setenv("MSA_ENV", "prod")
+	t.Setenv("MSA_ENV", "production")
 	p, err := assembly.Load("../../..")
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +105,14 @@ func TestInjectionFailure(t *testing.T) {
 func change(t *testing.T, name, old, replacement string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, file := range []string{"mship.toml", "env/prod.env", "configs/adapters.toml", "configs/ports/entries.toml", "configs/ports/exits.toml", "configs/plugs/prod.toml"} {
+	for _, file := range []string{"mship.toml",
+		"variables/production.env",
+		"config/entry/ports.toml",
+		"config/entry/adapters.toml",
+		"config/entry/plugs/production.toml",
+		"config/exit/ports.toml",
+		"config/exit/adapters.toml",
+		"config/exit/plugs/production.toml"} {
 		data, err := os.ReadFile(filepath.Join("../../../.mship", file))
 		if err != nil {
 			t.Fatal(err)
@@ -123,29 +136,31 @@ func change(t *testing.T, name, old, replacement string) string {
 
 func TestPlugValidation(t *testing.T) {
 	cleanEnv(t)
-	t.Setenv("MSA_ENV", "prod")
-	const file = "configs/plugs/prod.toml"
+	t.Setenv("MSA_ENV", "production")
+	const file = "config/exit/plugs/production.toml"
 	for _, tc := range []struct{ file, old, replacement string }{
-		{"configs/ports/entries.toml", "/v1/reservations/{reservation_id}/confirm", "/v1/wrong"},
-		{"configs/ports/entries.toml", "actor_id", "role"},
-		{file, "[entry.expire]", "[entry.extra]"},
-		{file, "[exit.outbox]", "[exit.unknown]"},
+		{"config/entry/ports.toml", "/v1/reservations/{reservation_id}/confirm", "/v1/wrong"},
+		{"config/entry/ports.toml", "service_id", "actor_id"},
+		{"config/entry/plugs/production.toml", "[expire]", "[extra]"},
+		{file, "[outbox]", "[unknown]"},
 		{file, `adapter = "main"`, `adapter = "replica"`},
 		{file, `adapter = "main"`, `adapter = "unknown"`},
 		{file, "$REPLICA_DSN", "$OTHER_DSN"},
 		{file, "$MAIN_DSN", "inline"},
-		{file, `adapter = "goMethods"`, `adapter = "main"`},
-		{"configs/ports/exits.toml", `contract = "CommandReader"`, `contract = "Reader"`},
-		{"configs/ports/exits.toml", `["transact"]`, `["read"]`},
-		{"configs/adapters.toml", `dsn = "secret"`, `dsn = "string"`},
+		{file, "$AUTH_ISSUER", "$MAIN_DSN"},
+		{file, "$AUTH_AUDIENCE", "$REPLICA_DSN"},
+		{"config/entry/plugs/production.toml", `adapter = "goMethods"`, `adapter = "main"`},
+		{"config/exit/ports.toml", `contract = "CommandReader"`, `contract = "Reader"`},
+		{"config/exit/ports.toml", `["transact"]`, `["read"]`},
+		{"config/exit/adapters.toml", `dsn = "secret"`, `dsn = "string"`},
 	} {
 		if _, err := assembly.Load(change(t, tc.file, tc.old, tc.replacement)); err == nil {
 			t.Fatal(tc)
 		}
 	}
 	// A different stale-tolerant exit can opt into replicas by changing its plug alone.
-	const old = "[exit.reservationsReader]\nadapter = \"main\"\ndsn = \"$MAIN_DSN\""
-	const next = "[exit.reservationsReader]\nadapter = \"replica\"\ndsn = \"$REPLICA_DSN\""
+	const old = "[reservationsReader]\nadapter = \"main\"\ndsn = \"$MAIN_DSN\""
+	const next = "[reservationsReader]\nadapter = \"replica\"\ndsn = \"$REPLICA_DSN\""
 	p, err := assembly.Load(change(t, file, old, next))
 	if err != nil {
 		t.Fatal(err)

@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="1200" viewBox="0 0 1200 1200" role="img" aria-labelledby="title desc">
+  <title id="title">mship-reservation · M31-mship-reservation-0.2.0</title>
+  <desc id="desc">STANDARD microship with 58 Core components and 56 directed connections.</desc>
+  <defs>
+    <radialGradient id="board">
+      <stop stop-color="#164441"/><stop offset=".72" stop-color="#0c2426"/><stop offset="1" stop-color="#081416"/>
+    </radialGradient>
+    <linearGradient id="rim" x2=".62" y2="1">
+      <stop stop-color="#94aba5"/><stop offset=".22" stop-color="#40565a"/><stop offset=".6" stop-color="#1d3136"/><stop offset="1" stop-color="#050b10"/>
+    </linearGradient>
+    <linearGradient id="ceramic" x2=".4" y2="1">
+      <stop stop-color="#233438"/><stop offset=".46" stop-color="#172529"/><stop offset="1" stop-color="#0e181d"/>
+    </linearGradient>
+    <linearGradient id="gold">
+      <stop stop-color="#96632e"/><stop offset=".18" stop-color="#eabb77"/><stop offset=".49" stop-color="#ffdf96"/><stop offset="1" stop-color="#aa7034"/>
+    </linearGradient>
+    <linearGradient id="bend" x2="0" y2="1">
+      <stop stop-color="#402400"/><stop offset=".12" stop-color="#ffe3ad"/><stop offset=".36" stop-color="#b57836"/><stop offset=".64" stop-color="#fff3ba"/><stop offset="1" stop-color="#63401e"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1.7" fill="#81d4be" opacity=".18"/>
+    </pattern>
+    <pattern id="grain" width="5" height="5" patternUnits="userSpaceOnUse">
+      <path d="M0 5L5 0" stroke="#d8f5ed" stroke-opacity=".035"/>
+    </pattern>
+    <g id="pin">
+      <rect x="-17" y="142" width="34" height="108" rx="5" fill="#040b0b" stroke="#395750" stroke-width="2"/>
+      <rect x="-12" y="150" width="24" height="94" rx="3" fill="url(#gold)"/>
+      <rect x="-12" y="179" width="24" height="57" fill="url(#bend)"/>
+      <path d="M-9 155H9" stroke="#ffedcd" stroke-width="2"/>
+    </g>
+    <g id="group">
+      <use xlink:href="#pin"/><use xlink:href="#pin" x="42"/><use xlink:href="#pin" x="84"/><use xlink:href="#pin" x="126"/>
+    </g>
+    <g id="routes" fill="none" stroke="#44756a" stroke-width="3">
+      <path d="M285 145V96L220 31H100M327 146V83L244 0M369 146V67L334 32M411 146V91L475 27M453 146V98L507 44V0M495 146V112L539 68M537 146V127L580 84V0M579 146V78"/>
+      <g fill="#0e2427" stroke="#75aa90">
+        <circle cx="100" cy="31" r="7"/><circle cx="334" cy="32" r="7"/><circle cx="475" cy="27" r="7"/><circle cx="539" cy="68" r="7"/><circle cx="579" cy="72" r="6"/>
+      </g>
+    </g>
+    <g id="edge">
+      <use xlink:href="#routes"/><use xlink:href="#routes" transform="translate(1200 0) scale(-1 1)"/>
+      <use xlink:href="#group" x="285"/><use xlink:href="#group" x="453"/>
+      <use xlink:href="#group" x="621"/><use xlink:href="#group" x="789"/>
+      <path d="M154 173v-19h19M173 222h49v-49" stroke="#83f4cf" stroke-width="3" opacity=".7" fill="none"/>
+    </g>
+  </defs>
+  <rect width="1200" height="1200" fill="url(#board)"/>
+  <rect width="1200" height="1200" fill="url(#dots)"/>
+  <rect x="222" y="244" width="756" height="756" rx="46" fill="#02080a" opacity=".75"/>
+  <use xlink:href="#edge"/>
+  <use xlink:href="#edge" transform="rotate(90 600 600)"/>
+  <use xlink:href="#edge" transform="rotate(180 600 600)"/>
+  <use xlink:href="#edge" transform="rotate(270 600 600)"/>
+  <rect x="224" y="224" width="752" height="752" rx="40" fill="url(#rim)" stroke="#061113" stroke-width="5"/>
+  <rect x="241" y="241" width="718" height="718" rx="27" fill="url(#ceramic)" stroke="#0a1115" stroke-width="3"/>
+  <rect x="241" y="241" width="718" height="718" rx="27" fill="url(#grain)"/>
+  <circle cx="291" cy="293" r="16" fill="#091314" stroke="#536a6e" stroke-width="2"/>
+  <circle cx="291" cy="293" r="8" fill="#83f4cf"/>
+  <g font-family="monospace" fill="#e6f1ef" text-anchor="middle">
+    <g font-size="22" letter-spacing="3">
+      <text x="330" y="301" text-anchor="start">MICROSHIPS</text>
+      <text x="900" y="301" text-anchor="end" fill="#83f4cf">STANDARD</text>
+    </g>
+    <path d="M300 340H900M300 838H900" stroke="#607271" stroke-width="2"/>
+    <g fill="none" stroke="#83f4cf" opacity=".6" stroke-width="4">
+      <path d="M483 411v-26h26m182 0h26v26m0 170v26h-26m-182 0h-26v-26"/>
+    </g>
+    <text x="600" y="566" font-size="194" font-weight="bold" fill="#83f4cf">M</text>
+    <text x="600" y="709" font-size="51.6934046345811" font-weight="bold">mship-reservation</text>
+    <rect x="312" y="754" width="576" height="56" rx="8" fill="#091519"/>
+    <text x="600" y="793" font-size="30.976430976430976" fill="#83f4cf">M31-mship-reservation-0.2.0</text>
+    <g font-size="22" fill="#b7c9c9">
+      <text x="300" y="902" text-anchor="start">CORE / 58</text>
+      <text x="900" y="902" text-anchor="end">LINKS / 56</text>
+    </g>
+  </g>
+</svg>

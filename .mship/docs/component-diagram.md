@@ -1,6 +1,6 @@
 # C · Component diagram
 
-[Design index](../README.md) · [D · Data](02-data.md) · [F · Flows](03-flows.md)
+[Design index](https://github.com/microships/mship-reservation/blob/v0.2.0/README.md) · [D · Data](data-diagram.md) · [F · Flows](flow-diagram.md)
 
 $$
 m=(I,C,O)
@@ -11,11 +11,14 @@ The arrows follow the initiator of an interaction. Solid lines show required cal
 ```mermaid
 flowchart LR
   subgraph I["IN · entry adapters"]
+    auth["Bearer middleware<br/>Verified issuer + subject"]
+    onboarding["Register · Add role<br/>Publish · Discover"]
     cmd["HTTP commands<br/>Propose · Confirm<br/>Reject · Cancel"]
     tick["Internal worker<br/>Expire · Finish<br/>Reconcile"]
     query["HTTP queries<br/>Calendar · History"]
   end
   subgraph C["CORE · temporal allocation"]
+    accounts["Local user + roles<br/>Timeline publication"]
     prepare["Prepare request<br/>STC · Roles · Snapshot"]
     mutate["Decide changes<br/>Deadlines · State"]
     guard["Coordinate changes<br/>Footprint · Revision"]
@@ -23,6 +26,8 @@ flowchart LR
     deliver["Process events<br/>Reconcile · Notify"]
   end
   subgraph O["OUT · exit ports"]
+    verifier["tokenVerifier · Auth JWKS"]
+    directory["directory · primary"]
     catalog["serviceCatalog"]
     lock["coordinator"]
     ar["availabilityReader"]
@@ -32,6 +37,15 @@ flowchart LR
     events["outbox"]
     notify["notifier · optional"]
   end
+  auth --> verifier
+  auth --> onboarding
+  auth --> cmd
+  auth --> query
+  onboarding --> accounts
+  accounts --> directory
+  cmd --> accounts
+  query --> accounts
+  tick --> directory
   cmd --> prepare
   prepare --> catalog
   prepare --> guard
@@ -58,11 +72,11 @@ flowchart LR
   style O fill:transparent,stroke:#b67635
 ```
 
-[Commands](../internal/core/app/commands.go) handles mutations and maintenance. The [transaction code](../internal/core/app/transaction.go) coordinates acquisitions, authoritative reads and persistence. [Queries](../internal/core/app/queries.go) receives a separate reader for each query. The domain takes values, including the authoritative time, and performs no I/O. The [HTTP adapter](../internal/entry/httpapi/http.go) accepts six routes and delegates to the command and query interfaces. Only the [internal worker](../internal/entry/maintenance.go) starts expiry, completion and reconciliation. The [SQLite adapter](../internal/exit/sqlite/) implements the storage contracts. Local notification delivery uses a discard sink.
+[Commands](https://github.com/microships/mship-reservation/blob/v0.2.0/internal/core/app/commands.go) handles mutations and maintenance. The [transaction code](https://github.com/microships/mship-reservation/blob/v0.2.0/internal/core/app/transaction.go) coordinates acquisitions, authoritative reads and persistence. [Queries](https://github.com/microships/mship-reservation/blob/v0.2.0/internal/core/app/queries.go) receives a separate reader for each query. The domain takes values, including the authoritative time, and performs no I/O. The [HTTP adapter](https://github.com/microships/mship-reservation/blob/v0.2.0/internal/entry/httpapi/http.go) authenticates ten HTTP routes and delegates to the command and query interfaces. Only the [internal worker](https://github.com/microships/mship-reservation/blob/v0.2.0/internal/entry/maintenance.go) starts expiry, completion and reconciliation. The [SQLite adapter](https://github.com/microships/mship-reservation/blob/v0.2.0/internal/exit/sqlite/) implements the storage contracts. Local notification delivery uses a discard sink.
 
-The consumer owns the interface. [Core ports](../internal/core/ports/ports.go) define the operations needed for each flow. The [host](../cmd/reservation/local.go) injects implementations at startup. HTTP and SQL types stay in their adapters.
+The consumer owns the interface. [Core ports](https://github.com/microships/mship-reservation/blob/v0.2.0/internal/core/ports/ports.go) define the operations needed for each flow. The [host](https://github.com/microships/mship-reservation/blob/v0.2.0/cmd/reservation/local.go) injects implementations at startup. HTTP and SQL types stay in their adapters.
 
-The host reads the selected [engine settings](../.mship/env/) from `.mship/env/<env>.env` once per deployment. It supplies a value of type `core.STC` to `app.Commands` alongside the ID generator and preliminary clock. This configuration requires no runtime port or credential. Time can advance while a command waits. Only the clock sampled by `Tx.Decide` determines the committed transition.
+The host reads the selected [engine settings](https://github.com/microships/mship-reservation/tree/v0.2.0/.mship/variables/) from `.mship/variables/<env>.env` once per deployment. It supplies a value of type `core.STC` to `app.Commands` alongside the ID generator and preliminary clock. This configuration requires no runtime port or credential. Time can advance while a command waits. Only the clock sampled by `Tx.Decide` determines the committed transition.
 
 ## Who decides?
 
@@ -86,8 +100,10 @@ The primary query must include every conflicting occupancy, including separation
 
 ### Adapter selection
 
-| Exit | [Local](../.mship/configs/plugs/local.toml) | [Stage](../.mship/configs/plugs/stage.toml) | [Prod](../.mship/configs/plugs/prod.toml) |
+| Exit | [Local](https://github.com/microships/mship-reservation/blob/v0.2.0/.mship/config/exit/plugs/local.toml) | [Stage](https://github.com/microships/mship-reservation/blob/v0.2.0/.mship/config/exit/plugs/stage.toml) | [Production](https://github.com/microships/mship-reservation/blob/v0.2.0/.mship/config/exit/plugs/production.toml) |
 | --- | --- | --- | --- |
+| `tokenVerifier` | authJWKS | authJWKS | authJWKS |
+| `directory` | sqliteMain | main | main |
 | `writer` | sqliteMain | main | main |
 | `commandReader` | sqliteMain | main | main |
 | `availabilityReader` | sqliteMain | main | replica |
@@ -100,11 +116,11 @@ The primary query must include every conflicting occupancy, including separation
 ```mermaid
 flowchart LR
     subgraph Local
-      LW["writer · outbox"] --> DB[("sqliteMain")]
+      LW["writer · outbox · directory"] --> DB[("sqliteMain")]
       LRd["All three reader exits"] --> DB
     end
-    subgraph Prod
-      W["writer · outbox"] --> P[("main")]
+    subgraph Production
+      W["writer · outbox · directory"] --> P[("main")]
       C["commandReader"] --> P
       H["reservationsReader"] --> P
       P -. replicate commits .-> S[("replica")]
@@ -112,8 +128,8 @@ flowchart LR
     end
 ```
 
-Local uses one shared file at `data/reservation.db`. The network profiles use a host-supplied `MAIN_DSN`. The prod calendar also uses `REPLICA_DSN`. To move history to the reader pool, change only the `exit.reservationsReader` binding to match the adapter and DSN reference on `exit.availabilityReader`. The host must supply working adapters before deployment. Current tests simulate these connections.
+Local uses one shared file at `data/reservation-users.db`. The network profiles use a host-supplied `MAIN_DSN`. The production calendar also uses `REPLICA_DSN`. To move history to the reader pool, change only the `exit.reservationsReader` binding to match the adapter and DSN reference on `exit.availabilityReader`. The host must supply working adapters before deployment. Current tests simulate these connections.
 
-The host resolves callers into trusted local users. A user can have both capabilities. External identity, listing and payment may surround this component. None is required for allocation. A catalog lookup is required to propose a service. Confirmation uses the stored snapshot even if that service later changes.
+The entry layer uses Auth’s `authhttp` middleware for all HTTP routes. The verifier loads the issuer’s public keys. Verified claims travel in the HTTP context. The primary directory maps `(iss, sub)` to one local user. Only `createUser` may proceed without membership. Handlers pass the resolved user explicitly to commands and queries. CORE owns authorization rules. Only the local user ID is used for timeline ownership and reservations. A user can have both roles. A catalog lookup is required to propose a service. Confirmation uses the stored snapshot even if that service later changes.
 
 The coordinator protects a command in flight. Occupancy survives its release. A local mutex cannot protect another process. A future multi-writer adapter must serialize conflicting commits across all instances, including inserts into previously empty ranges.

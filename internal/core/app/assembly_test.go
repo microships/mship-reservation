@@ -2,12 +2,14 @@ package app_test
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/microships/mship-reservation/cmd/reservation/assembly"
 	"github.com/microships/mship-reservation/internal/core"
+	"github.com/microships/mship-reservation/internal/exit/sqlite"
 )
 
 type delivery struct {
@@ -26,9 +28,18 @@ func (d *delivery) Next(_ context.Context) (core.Event, error) {
 func (d *delivery) Ack(_ context.Context, id string) error   { d.acked[id] = true; return nil }
 func (d *delivery) Notify(context.Context, core.Event) error { return nil }
 
-func simulatedHost(f *fixture) assembly.Host {
+func simulatedHost(t *testing.T, f *fixture) assembly.Host {
+	t.Helper()
+	directory, err := sqlite.Open(t.Context(), t.TempDir()+"/directory.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { directory.Close() })
 	queue := &delivery{store: f.store, acked: map[string]bool{}}
 	main := func(key assembly.FKey, _ assembly.FValue) (any, error) {
+		if key == "exit.directory" {
+			return directory, nil
+		}
 		if key == "exit.outbox" {
 			return queue, nil
 		}
@@ -39,6 +50,7 @@ func simulatedHost(f *fixture) assembly.Host {
 	}
 	return assembly.Host{
 		Adapters: map[string]assembly.Factory{
+			"authJWKS":   fixed(func(http.Handler) http.Handler { panic("unexpected HTTP in assembly test") }),
 			"sqliteMain": main, "main": main, "replica": fixed(f.store.clone()),
 			"mockCatalog": fixed(&f.catalog), "hostCatalog": fixed(&f.catalog),
 			"localCoordinator": fixed(&f.locks), "sharedCoordinator": fixed(&f.locks),
@@ -62,16 +74,16 @@ func loadProfile(t *testing.T, env string) assembly.Plan {
 }
 
 func TestAssembledReservation(t *testing.T) {
-	for _, env := range []string{"local", "stage", "prod"} {
+	for _, env := range []string{"local", "stage", "production"} {
 		t.Run(env, func(t *testing.T) {
 			ctx := t.Context()
 			f := newFixture(t, 0)
 			plan := loadProfile(t, env)
-			a, err := plan.Assemble(simulatedHost(f))
+			a, err := plan.Assemble(simulatedHost(t, f))
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, key := range []assembly.FKey{"entry.propose", "entry.confirm", "entry.reject", "entry.cancel", "entry.expire", "entry.finish", "entry.reconcile", "entry.availability", "entry.reservations"} {
+			for _, key := range []assembly.FKey{"entry.createUser", "entry.becomeOfferer", "entry.publishTimeline", "entry.listTimelines", "entry.propose", "entry.confirm", "entry.reject", "entry.cancel", "entry.expire", "entry.finish", "entry.reconcile", "entry.availability", "entry.reservations"} {
 				if fn, ok := a.Entry(key); !ok || fn == nil {
 					t.Fatal(key)
 				}
@@ -94,7 +106,7 @@ func TestAssembledReservation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			gaps, err := a.Availability(ctx, "T")
+			gaps, err := a.Availability(ctx, f.guest, "T")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -115,7 +127,7 @@ func TestAssembledReservation(t *testing.T) {
 			if err := a.Outbox.Ack(ctx, event.ID); err != nil {
 				t.Fatal(err)
 			}
-			rows, err := a.Reservations(ctx, "T")
+			rows, err := a.Reservations(ctx, f.owner, "T")
 			history, _ := plan.Lookup("exit.reservationsReader")
 			if history.AKey == "replica" {
 				if err != nil || len(rows) != 0 {
@@ -132,7 +144,7 @@ func TestAssembledReservation(t *testing.T) {
 
 func TestRejectMissingOrWrongFactory(t *testing.T) {
 	p := loadProfile(t, "local")
-	h := simulatedHost(newFixture(t, 0))
+	h := simulatedHost(t, newFixture(t, 0))
 	delete(h.Adapters, "sqliteMain")
 	if _, err := p.Assemble(h); err == nil {
 		t.Fatal("missing factory")

@@ -1,6 +1,42 @@
 # F · Flow diagrams
 
-[C · Components](01-components.md) · [D · Data](02-data.md) · [Design index](../README.md)
+[C · Components](component-diagram.md) · [D · Data](data-diagram.md) · [Design index](https://github.com/microships/mship-reservation/blob/v0.2.0/README.md)
+
+## Access and publication
+
+```mermaid
+sequenceDiagram
+    actor Client
+    participant HTTP as Entry middleware
+    participant Auth as Auth JWKS
+    participant App as Commands and queries
+    participant DB as Primary directory
+    Client->>HTTP: Bearer access token
+    opt Public keys need refresh
+        HTTP->>Auth: GET /.well-known/jwks.json
+        Auth-->>HTTP: Public signing keys
+    end
+    HTTP->>HTTP: Verify signature, issuer, audience and lifetime
+    alt Missing or invalid token
+        HTTP-->>Client: 401
+    else Verified createUser
+        HTTP->>App: CreateUser(issuer, subject)
+        App->>DB: Register once and grant reserver
+        DB-->>Client: Local ID and roles via HTTP (201 or 200)
+    else Other verified request
+        HTTP->>App: Resolve actor from issuer and subject
+        App->>DB: Load local user and roles
+        alt No membership
+            HTTP-->>Client: 403
+        else Registered
+            HTTP->>App: Command or query with local actor
+            App->>App: Enforce role and ownership
+            App-->>Client: Result via HTTP
+        end
+    end
+```
+
+A registered user may add the offerer role and publish one immutable timeline. Everyone registered can list published timelines and query availability. Only the owner sees all reservations on that timeline. Other users see only rows with their own local reserver ID. Expiry, completion and reconciliation are internal operations.
 
 ## 1. State and authority
 
@@ -146,15 +182,15 @@ $$
 
 The event carries the original interval. For example, proposal A at revision 1 loses to B at 3. B cancels at 4. Proposal C arrives at 5. A delayed event from 3 still invalidates A, leaves C alone and cannot change A twice. An approval must check earlier conflicting confirmations since creation, even after cancellation, so A cannot win during worker lag. Reconciliation never reopens history. For competing terminal transitions the first committed transition wins.
 
-The application handles one trusted confirmation event per call to `Reconcile`. It commits each eligible candidate independently. A delivery worker can retry the event after a failure and acknowledge it once the call succeeds. The local worker polls SQLite every second for up to 100 events and checks the demo timeline every minute for expiry and completion. The notification sink discards invalidation notifications. All three maintenance entries run inside the process.
+The application handles one trusted confirmation event per call to `Reconcile`. It commits each eligible candidate independently. A delivery worker can retry the event after a failure and acknowledge it once the call succeeds. The local worker polls SQLite every second for up to 100 events and checks every published timeline each minute for expiry and completion. The notification sink discards invalidation notifications. All three maintenance entries run inside the process.
 
 ## Verify the flows
 
-The [application tests](../internal/core/app/commands_test.go), [STC tests](../internal/core/app/stc_test.go) and [contention tests](../internal/core/app/coordinator_test.go) run the same commands against a single-timeline in-memory primary. The test primary serializes commits. The coordinator permits disjoint claims to coexist.
+The [application tests](https://github.com/microships/mship-reservation/blob/v0.2.0/internal/core/app/commands_test.go), [STC tests](https://github.com/microships/mship-reservation/blob/v0.2.0/internal/core/app/stc_test.go) and [contention tests](https://github.com/microships/mship-reservation/blob/v0.2.0/internal/core/app/coordinator_test.go) run the same commands against a single-timeline in-memory primary. The test primary serializes commits. The coordinator permits disjoint claims to coexist.
 
 | Scenario | Test | Expected observation |
 | --- | --- | --- |
-| Per-exit routing | [`TestAssembledReservation`](../internal/core/app/assembly_test.go) | A lagging calendar can show a free slot while the primary refuses a second confirmation. |
+| Per-exit routing | [`TestAssembledReservation`](https://github.com/microships/mship-reservation/blob/v0.2.0/internal/core/app/assembly_test.go) | A lagging calendar can show a free slot while the primary refuses a second confirmation. |
 | Reconfigured engine | `TestSTCSnapshotSurvivesDeployment` | New proposals observe new margins. Existing deadlines stay fixed. |
 | Lock order | `TestProposalAndConfirmationLockOrder` | Acquire ID then interval. Release interval then ID on success and conflict. |
 | Stale replica | `TestStaleQueryCannotAuthorizeCommands` | The calendar still shows a gap. The primary refuses both proposal and confirmation. |
@@ -164,4 +200,4 @@ The [application tests](../internal/core/app/commands_test.go), [STC tests](../i
 | Winner cancels before delivery | `TestDelayedEventAfterCancellation` | Only the older conflicting proposal is invalidated, once. |
 | Reconciliation fails | `TestReconciliationRollbackAndRetry` | The failed write leaves no invalidation event. A retry commits the pair. |
 
-Run `go test -race -count=50 ./internal/core/app` from the module root. This exercises in-process coordination. Run `go test -race ./cmd/reservation` for the [HTTP and SQLite tests](../cmd/reservation/local_test.go). Two independent connections race to confirm the same slot, and a separate test reopens the database before reconciling a delayed event. These tests cover local persistence and connection isolation.
+Run `go test -race -count=50 ./internal/core/app` from the module root. This exercises in-process coordination. Run `go test -race ./cmd/reservation` for the [HTTP and SQLite tests](https://github.com/microships/mship-reservation/blob/v0.2.0/cmd/reservation/local_test.go). Two independent connections race to confirm the same slot, and a separate test reopens the database before reconciling a delayed event. These tests cover local persistence and connection isolation.

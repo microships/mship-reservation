@@ -17,6 +17,9 @@ var (
 // Commands receive a trusted actor. The caller cannot choose a duration,
 // deadline, resulting state or revision.
 type Commands interface {
+	CreateUser(context.Context, core.Identity) (core.User, bool, error)
+	BecomeOfferer(context.Context, core.User) (core.User, error)
+	PublishTimeline(context.Context, core.User, core.Interval, time.Duration) (core.Timeline, error)
 	Propose(ctx context.Context, actor core.User, timelineID, serviceID string, start time.Time) (core.Reservation, error)
 	Confirm(ctx context.Context, actor core.User, reservationID string) (core.Reservation, error)
 	Reject(ctx context.Context, actor core.User, reservationID string) (core.Reservation, error)
@@ -24,8 +27,20 @@ type Commands interface {
 }
 
 type Queries interface {
-	Availability(ctx context.Context, timelineID string) ([]core.Interval, error)
-	Reservations(ctx context.Context, timelineID string) ([]core.Reservation, error)
+	Actor(context.Context, core.Identity) (core.User, error)
+	ListTimelines(context.Context, core.User) ([]core.Timeline, error)
+	Availability(ctx context.Context, actor core.User, timelineID string) ([]core.Interval, error)
+	Reservations(ctx context.Context, actor core.User, timelineID string) ([]core.Reservation, error)
+}
+
+// Directory is authoritative. Registration and the initial reserver grant
+// are atomic. Publication must enforce one timeline per offerer.
+type Directory interface {
+	Register(ctx context.Context, who core.Identity, id string) (core.User, bool, error)
+	User(context.Context, core.Identity) (core.User, error)
+	GrantOfferer(context.Context, string) error
+	Publish(context.Context, core.Timeline) error
+	Timelines(context.Context) ([]core.Timeline, error)
 }
 
 type Maintenance interface {

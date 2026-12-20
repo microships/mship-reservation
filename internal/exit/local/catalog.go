@@ -8,11 +8,11 @@ import (
 	"github.com/microships/mship-reservation/internal/core/ports"
 )
 
-// Catalog supplies one deterministic service for the local timeline.
-type Catalog struct{ OwnerID string }
+// Catalog supplies one deterministic service for every published timeline.
+type Catalog struct{}
 
-func (c Catalog) Lookup(_ context.Context, owner, id string) (core.Service, error) {
-	if owner != c.OwnerID || id != "consultation" {
+func (Catalog) Lookup(_ context.Context, owner, id string) (core.Service, error) {
+	if owner == "" || id != "consultation" {
 		return core.Service{}, ports.ErrNotFound
 	}
 	return core.Service{ID: id, OffererID: owner, Name: "Consultation", Duration: time.Hour}, nil

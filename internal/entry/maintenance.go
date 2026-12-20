@@ -11,10 +11,11 @@ import (
 )
 
 type Worker struct {
-	Actions  ports.Maintenance
-	Reader   ports.Reader
-	Events   ports.Outbox
-	Notifier ports.Notifier
+	Directory ports.Directory
+	Actions   ports.Maintenance
+	Reader    ports.Reader
+	Events    ports.Outbox
+	Notifier  ports.Notifier
 }
 
 // Drain processes a bounded batch so an active queue cannot starve expiry.
@@ -43,6 +44,24 @@ func (w Worker) Drain(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// SweepAll also sees timelines published since startup.
+func (w Worker) SweepAll(ctx context.Context, now time.Time) error {
+	timelines, err := w.Directory.Timelines(ctx)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, t := range timelines {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := w.Sweep(ctx, t.ID, now); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // Sweep selects candidates. Each command rechecks the current state and clock.

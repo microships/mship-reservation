@@ -1,11 +1,40 @@
-# Six HTTP operations. Maintenance stays in process.
+# All HTTP entries require a verified Bearer token. Only createUser permits first use.
+[createUser]
+contract = "CreateUser"
+transport = "http"
+method = "POST"
+path = "/v1/users"
+description = "Register the verified identity once as a reserver, or return its existing membership."
+
+[becomeOfferer]
+contract = "BecomeOfferer"
+transport = "http"
+method = "POST"
+path = "/v1/users/me/offerer"
+description = "Add the offerer role to the caller and retain reserver."
+
+[publishTimeline]
+contract = "PublishTimeline"
+transport = "http"
+method = "POST"
+path = "/v1/timelines"
+body = ["start_at", "end_at", "separation"]
+description = "Publish the caller's single immutable timeline as an offerer."
+
+[listTimelines]
+contract = "ListTimelines"
+transport = "http"
+method = "GET"
+path = "/v1/timelines"
+description = "List published timelines for a registered user."
+
 [propose]
 contract = "Propose"
 transport = "http"
 description = "Create a proposal without occupying time."
 method = "POST"
 path = "/v1/timelines/{timeline_id}/proposals"
-body = ["actor_id", "service_id", "start_at"]
+body = ["service_id", "start_at"]
 
 [confirm]
 contract = "Confirm"
@@ -13,7 +42,6 @@ transport = "http"
 description = "Confirm a proposal and record occupancy atomically."
 method = "POST"
 path = "/v1/reservations/{reservation_id}/confirm"
-body = ["actor_id"]
 
 [reject]
 contract = "Reject"
@@ -21,7 +49,6 @@ transport = "http"
 description = "Reject a pending proposal as its offerer."
 method = "POST"
 path = "/v1/reservations/{reservation_id}/reject"
-body = ["actor_id"]
 
 [cancel]
 contract = "Cancel"
@@ -29,7 +56,6 @@ transport = "http"
 description = "Cancel as a participant within the allowed window."
 method = "POST"
 path = "/v1/reservations/{reservation_id}/cancel"
-body = ["actor_id"]
 
 [availability]
 contract = "Availability"
@@ -41,7 +67,7 @@ path = "/v1/timelines/{timeline_id}/availability"
 [reservations]
 contract = "Reservations"
 transport = "http"
-description = "List proposals, reservations and history. The snapshot may lag."
+description = "Show the owner all history and other users only their own rows."
 method = "GET"
 path = "/v1/timelines/{timeline_id}/reservations"
 

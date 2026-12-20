@@ -5,9 +5,9 @@
 *.sqlite*
 *.env
 # Public engine settings only
-!/.mship/env/local.env
-!/.mship/env/stage.env
-!/.mship/env/prod.env
 .env.*
 *.pem
 *.key
+!/.mship/variables/local.env
+!/.mship/variables/stage.env
+!/.mship/variables/production.env

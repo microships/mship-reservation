@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/microships/mship-reservation/internal/core"
 )
@@ -22,7 +23,7 @@ func LoadSTC(projectDir string) (core.STC, error) {
 }
 
 func loadSTC(root *os.Root, env string) (core.STC, error) {
-	file := "env/" + env + ".env"
+	file := "variables/" + env + ".env"
 	data, err := readPublic(root, file)
 	if err != nil {
 		return core.STC{}, err
@@ -44,22 +45,21 @@ func loadSTC(root *os.Root, env string) (core.STC, error) {
 
 // Only public engine settings are allowed. Never export file values to the process.
 func parseSettings(data string) (map[string]string, error) {
+	if !utf8.ValidString(data) || strings.ContainsRune(data, 0) {
+		return nil, fmt.Errorf("invalid public variables")
+	}
 	values := make(map[string]string, 2)
 	for i, line := range strings.Split(data, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
-		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
 		if !ok || (key != "STC_PROPOSAL" && key != "STC_CONFIRMED") {
 			return nil, fmt.Errorf("line %d: expected STC_PROPOSAL or STC_CONFIRMED assignment", i+1)
 		}
 		if _, exists := values[key]; exists {
 			return nil, fmt.Errorf("line %d: duplicate %s", i+1, key)
-		}
-		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[0] == value[len(value)-1] {
-			value = value[1 : len(value)-1]
 		}
 		values[key] = value
 	}

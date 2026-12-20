@@ -25,11 +25,11 @@ func TestStaleQueryCannotAuthorizeCommands(t *testing.T) {
 	if err != nil || winner.Service != a.Service || winner.Interval != a.Interval {
 		t.Fatal("confirmation lost the original snapshot", winner, err)
 	}
-	if gaps, err := replica.Availability(ctx, "T"); err != nil || !slices.Equal(gaps, []core.Interval{f.tl.Offered}) {
+	if gaps, err := replica.Availability(ctx, f.guest, "T"); err != nil || !slices.Equal(gaps, []core.Interval{f.tl.Offered}) {
 		t.Fatal(gaps, err)
 	}
 	want := []core.Interval{{Start: f.now, End: a.Interval.Start}, {Start: a.Interval.End, End: f.tl.Offered.End}}
-	if gaps, err := primary.Availability(ctx, "T"); err != nil || !slices.Equal(gaps, want) {
+	if gaps, err := primary.Availability(ctx, f.guest, "T"); err != nil || !slices.Equal(gaps, want) {
 		t.Fatal(gaps, err)
 	}
 	if _, err := f.commands.Propose(ctx, f.guest, "T", "S", a.Interval.Start); err != core.ErrConflict {
@@ -38,7 +38,7 @@ func TestStaleQueryCannotAuthorizeCommands(t *testing.T) {
 	if _, err := f.commands.Confirm(ctx, f.owner, "b"); err != core.ErrConflict {
 		t.Fatal(err)
 	}
-	rows, err := primary.Reservations(ctx, "T")
+	rows, err := primary.Reservations(ctx, f.owner, "T")
 	if err != nil || len(rows) != 2 || !slices.Contains(rows, winner) || f.revision != 3 {
 		t.Fatal(rows, err)
 	}
@@ -157,7 +157,7 @@ func TestMissingRecordsAndDuplicateID(t *testing.T) {
 	ctx := t.Context()
 	f := newFixture(t, 0)
 	q := app.Queries{AvailabilityReader: f.store, ReservationsReader: f.store}
-	if _, err := q.Availability(ctx, "unknown"); err != missing {
+	if _, err := q.Availability(ctx, f.guest, "unknown"); err != missing {
 		t.Fatal(err)
 	}
 	if _, err := f.commands.Propose(ctx, f.guest, "unknown", "S", f.now.Add(time.Hour)); err != missing {

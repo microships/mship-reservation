@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/microships/mship-auth/pkg/authhttp"
 	"github.com/microships/mship-reservation/internal/core"
 	"github.com/microships/mship-reservation/internal/core/ports"
 )
@@ -21,47 +22,116 @@ type Route struct {
 
 // Routes is also checked against the public MUA inventory at assembly.
 var Routes = map[string]Route{
-	"propose":      {"POST", "/v1/timelines/{timeline_id}/proposals", []string{"actor_id", "service_id", "start_at"}},
-	"confirm":      {"POST", "/v1/reservations/{reservation_id}/confirm", []string{"actor_id"}},
-	"reject":       {"POST", "/v1/reservations/{reservation_id}/reject", []string{"actor_id"}},
-	"cancel":       {"POST", "/v1/reservations/{reservation_id}/cancel", []string{"actor_id"}},
-	"availability": {"GET", "/v1/timelines/{timeline_id}/availability", nil},
-	"reservations": {"GET", "/v1/timelines/{timeline_id}/reservations", nil},
+	"createUser":      {"POST", "/v1/users", nil},
+	"becomeOfferer":   {"POST", "/v1/users/me/offerer", nil},
+	"publishTimeline": {"POST", "/v1/timelines", []string{"start_at", "end_at", "separation"}},
+	"listTimelines":   {"GET", "/v1/timelines", nil},
+	"propose":         {"POST", "/v1/timelines/{timeline_id}/proposals", []string{"service_id", "start_at"}},
+	"confirm":         {"POST", "/v1/reservations/{reservation_id}/confirm", nil},
+	"reject":          {"POST", "/v1/reservations/{reservation_id}/reject", nil},
+	"cancel":          {"POST", "/v1/reservations/{reservation_id}/cancel", nil},
+	"availability":    {"GET", "/v1/timelines/{timeline_id}/availability", nil},
+	"reservations":    {"GET", "/v1/timelines/{timeline_id}/reservations", nil},
 }
-
-// Actor resolves a trusted identity. The local host supplies fixture identities.
-type Actor func(*http.Request, string) (core.User, error)
 
 type handler struct {
 	commands ports.Commands
 	queries  ports.Queries
-	actor    Actor
 }
 
-func New(commands ports.Commands, queries ports.Queries, actor Actor) http.Handler {
-	h := handler{commands, queries, actor}
+// All HTTP entries share a verifier. The worker has separate in-process ports.
+func New(commands ports.Commands, queries ports.Queries, require func(http.Handler) http.Handler) http.Handler {
+	h := handler{commands, queries}
 	mux := http.NewServeMux()
 	for name, route := range Routes {
 		mux.HandleFunc(route.Method+" "+route.Path, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
+			claims, ok := authhttp.Claims(r.Context())
+			if !ok || claims.Subject == "" || claims.Issuer == "" {
+				respond(w, http.StatusUnauthorized, problem{"invalid_token"})
+				return
+			}
+			who := core.Identity{Issuer: claims.Issuer, Subject: claims.Subject}
 			if r.URL.RawQuery != "" {
 				fail(w, core.ErrInvalid)
 				return
 			}
-			if route.Method == "GET" {
-				h.query(w, r, name)
+			if name == "createUser" {
+				if _, err := readBody(w, r, route); err != nil {
+					fail(w, err)
+					return
+				}
+				u, created, err := h.commands.CreateUser(r.Context(), who)
+				if err != nil {
+					fail(w, err)
+					return
+				}
+				status := http.StatusOK
+				if created {
+					status = http.StatusCreated
+				}
+				respond(w, status, presentUser(u))
 				return
 			}
-			h.command(w, r, name, route)
+			actor, err := h.queries.Actor(r.Context(), who)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			if route.Method == "GET" {
+				h.query(w, r, name, actor)
+				return
+			}
+			h.command(w, r, name, route, actor)
 		})
 	}
-	return mux
+	return require(mux)
 }
 
-func (h handler) query(w http.ResponseWriter, r *http.Request, name string) {
+type user struct {
+	ID    string   `json:"id"`
+	Roles []string `json:"roles"`
+}
+
+func presentUser(u core.User) user {
+	result := user{ID: u.ID}
+	if u.Reserver {
+		result.Roles = append(result.Roles, "reserver")
+	}
+	if u.Offerer {
+		result.Roles = append(result.Roles, "offerer")
+	}
+	return result
+}
+
+type timeline struct {
+	ID    string `json:"id"`
+	Owner string `json:"owner_id"`
+	window
+	Separation string `json:"separation"`
+}
+
+func presentTimeline(t core.Timeline) timeline {
+	return timeline{t.ID, t.OwnerID, window{t.Offered.Start, t.Offered.End}, t.Separation.String()}
+}
+
+func (h handler) query(w http.ResponseWriter, r *http.Request, name string, actor core.User) {
+	if name == "listTimelines" {
+		items, err := h.queries.ListTimelines(r.Context(), actor)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		out := make([]timeline, len(items))
+		for i, t := range items {
+			out[i] = presentTimeline(t)
+		}
+		respond(w, http.StatusOK, out)
+		return
+	}
 	id := r.PathValue("timeline_id")
 	if name == "availability" {
-		gaps, err := h.queries.Availability(r.Context(), id)
+		gaps, err := h.queries.Availability(r.Context(), actor, id)
 		if err != nil {
 			fail(w, err)
 			return
@@ -73,7 +143,7 @@ func (h handler) query(w http.ResponseWriter, r *http.Request, name string) {
 		respond(w, http.StatusOK, out)
 		return
 	}
-	rows, err := h.queries.Reservations(r.Context(), id)
+	rows, err := h.queries.Reservations(r.Context(), actor, id)
 	if err != nil {
 		fail(w, err)
 		return
@@ -109,19 +179,21 @@ func readFields(dec *json.Decoder, fields []string) (map[string]string, error) {
 	return values, nil
 }
 
-func (h handler) command(w http.ResponseWriter, r *http.Request, name string, route Route) {
+var errMediaType = errors.New("expected application/json")
+
+func readBody(w http.ResponseWriter, r *http.Request, route Route) (map[string]string, error) {
+	if len(route.Body) == 0 && r.ContentLength == 0 && (r.Body == nil || r.Body == http.NoBody) {
+		return nil, nil
+	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" {
-		respond(w, 415, problem{"expected application/json"})
-		return
+		return nil, errMediaType
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
-	body, err := readFields(dec, route.Body)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	actor, err := h.actor(r, body["actor_id"])
+	return readFields(json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)), route.Body)
+}
+
+func (h handler) command(w http.ResponseWriter, r *http.Request, name string, route Route, actor core.User) {
+	body, err := readBody(w, r, route)
 	if err != nil {
 		fail(w, err)
 		return
@@ -130,6 +202,29 @@ func (h handler) command(w http.ResponseWriter, r *http.Request, name string, ro
 	status := http.StatusOK
 	id := r.PathValue("reservation_id")
 	switch name {
+	case "becomeOfferer":
+		u, err := h.commands.BecomeOfferer(r.Context(), actor)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		respond(w, http.StatusOK, presentUser(u))
+		return
+	case "publishTimeline":
+		start, e1 := time.Parse(time.RFC3339Nano, body["start_at"])
+		end, e2 := time.Parse(time.RFC3339Nano, body["end_at"])
+		gap, e3 := time.ParseDuration(body["separation"])
+		if e1 != nil || e2 != nil || e3 != nil {
+			fail(w, core.ErrInvalid)
+			return
+		}
+		t, err := h.commands.PublishTimeline(r.Context(), actor, core.Interval{Start: start.UTC(), End: end.UTC()}, gap)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		respond(w, http.StatusCreated, presentTimeline(t))
+		return
 	case "propose":
 		start, parseErr := time.Parse(time.RFC3339Nano, body["start_at"])
 		if parseErr != nil {
@@ -180,7 +275,7 @@ type problem struct {
 
 func fail(w http.ResponseWriter, err error) {
 	for target, status := range map[error]int{
-		core.ErrInvalid: 400, core.ErrForbidden: 403, ports.ErrNotFound: 404,
+		errMediaType: 415, core.ErrInvalid: 400, core.ErrForbidden: 403, ports.ErrNotFound: 404,
 		core.ErrConflict: 409, core.ErrTransition: 409, core.ErrRevision: 409,
 		core.ErrOutside: 422, core.ErrDeadline: 422,
 	} {

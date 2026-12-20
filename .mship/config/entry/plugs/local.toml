@@ -1,0 +1,50 @@
+[createUser]
+adapter = "httpServer"
+origin = "http://127.0.0.1:8083"
+
+[becomeOfferer]
+adapter = "httpServer"
+origin = "http://127.0.0.1:8083"
+
+[publishTimeline]
+adapter = "httpServer"
+origin = "http://127.0.0.1:8083"
+
+[listTimelines]
+adapter = "httpServer"
+origin = "http://127.0.0.1:8083"
+
+[propose]
+adapter = "httpServer"
+origin = "http://127.0.0.1:8083"
+
+[confirm]
+adapter = "httpServer"
+origin = "http://127.0.0.1:8083"
+
+[reject]
+adapter = "httpServer"
+origin = "http://127.0.0.1:8083"
+
+[cancel]
+adapter = "httpServer"
+origin = "http://127.0.0.1:8083"
+
+[availability]
+adapter = "httpServer"
+origin = "http://127.0.0.1:8083"
+
+[reservations]
+adapter = "httpServer"
+origin = "http://127.0.0.1:8083"
+
+[expire]
+adapter = "goMethods"
+
+[finish]
+adapter = "goMethods"
+
+[reconcile]
+adapter = "goMethods"
+
+# Primary reads and writes must share a store. Only query readers may use a replica.

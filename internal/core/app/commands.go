@@ -17,13 +17,14 @@ var (
 // Commands has no query-side reader. Now is for early validation only.
 // The transaction supplies the authoritative clock and revision.
 type Commands struct {
-	STC     core.STC
-	Reader  ports.Reader // Primary reads outside a transaction.
-	Writer  ports.Writer
-	Locks   ports.Coordinator
-	Catalog ports.ServiceCatalog
-	NewID   func() string
-	Now     func() time.Time
+	Directory ports.Directory
+	STC       core.STC
+	Reader    ports.Reader // Primary reads outside a transaction.
+	Writer    ports.Writer
+	Locks     ports.Coordinator
+	Catalog   ports.ServiceCatalog
+	NewID     func() string
+	Now       func() time.Time
 }
 
 func (c Commands) Propose(ctx context.Context, actor core.User, timelineID, serviceID string, start time.Time) (core.Reservation, error) {
